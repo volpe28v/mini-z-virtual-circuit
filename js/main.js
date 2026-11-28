@@ -84,23 +84,21 @@ try {
 } catch {
   /* 読めなくても既定 (1) で続ける */
 }
-// 画質の自動調整 (解像度のほかに、まずモーションブラーを切り、解像度が下限になっても重ければ「軽量表示」にする。保存して次回も使う)
-//   軽量表示 1: 地面・路面・砂利のパターン (回転する全画面塗り。重い) を単色にする / 2: さらに夜の光のグラデーションを単色にする
+// 画質の自動調整: 重いときは、まずモーションブラー (全画面の複写) を切り、次に描画解像度を下げる (保存して次回も使う)。
+// 軽量表示 (地面・路面を単色にする) は、見た目が大きく変わるので、自動では入れない (設定の「軽量表示」で手動で選ぶ)
 const LITE_KEY = 'mzvc.lite.v1';
-let liteLevel = 0;
 let autoNoBlur = false;
 try {
-  const [l, b] = String((storage && storage.getItem(LITE_KEY)) || '0,0').split(',');
-  liteLevel = Math.min(2, Math.max(0, Number(l) | 0));
+  const b = String((storage && storage.getItem(LITE_KEY)) || '0,0').split(',')[1];
   autoNoBlur = b === '1';
 } catch {
   /* 読めなくても既定で続ける */
 }
-renderer.lite = liteLevel;
+renderer.lite = Number(settings.lite) || 0;
 renderer.noBlur = autoNoBlur;
 function saveLite() {
   try {
-    if (storage) storage.setItem(LITE_KEY, `${liteLevel},${autoNoBlur ? 1 : 0}`);
+    if (storage) storage.setItem(LITE_KEY, `0,${autoNoBlur ? 1 : 0}`);
   } catch {
     /* 保存できなくても動作は続ける */
   }
@@ -128,6 +126,7 @@ const ui = createUI(settings, {
     else if (REBUILD_KEYS.has(key)) scheduleRebuild();
     if (key === 'brightness') applyBrightness();
     if (key === 'renderScale' || key === 'autoRes') resize();
+    if (key === 'lite') renderer.lite = Number(settings.lite) || 0;
     if (key === 'motionBlur' && autoNoBlur) {
       autoNoBlur = false; // ブラーの値を自分で変えたら、自動で切った状態を解く
       renderer.noBlur = false;
@@ -145,7 +144,6 @@ const ui = createUI(settings, {
     if (track.course.id !== settings.course) applyCourse();
     autoScale = 1;
     saveAutoScale();
-    liteLevel = 0;
     autoNoBlur = false;
     renderer.lite = 0;
     renderer.noBlur = false;
@@ -285,7 +283,7 @@ function frame(now) {
         `JS: 更新 ${(perfUpd / n).toFixed(2)} + 描画 ${(perfRen / n).toFixed(2)} = ${((perfUpd + perfRen) / n).toFixed(2)} ms`,
         ...rows,
         `頂点 ${renderer.stats ? renderer.stats.vertices : '-'} · 煙 ${smoke.count} · 火花 ${smoke.sparkCount}`,
-        `DPR ${window.devicePixelRatio || 1} · 解像度 ×${sc} · ブラー ${autoNoBlur ? '自動オフ' : settings.motionBlur} · 軽量 ${liteLevel}${offSet.size ? ` · 切: ${[...offSet].join(',')}` : ''}`,
+        `DPR ${window.devicePixelRatio || 1} · 解像度 ×${sc} · ブラー ${autoNoBlur ? '自動オフ' : settings.motionBlur} · 軽量 ${settings.lite}${offSet.size ? ` · 切: ${[...offSet].join(',')}` : ''}`,
       ].join('\n');
       perfEl.hidden = false;
       for (const k of Object.keys(perfStages)) delete perfStages[k];
@@ -320,16 +318,11 @@ function frame(now) {
         autoScale = Math.max(AUTO_MIN, Math.round(autoScale * 85) / 100);
         saveAutoScale();
         resize();
-      } else if (liteLevel < 2 && fps < 40) {
-        liteLevel++; // 解像度が下限でも 40fps に届かない: 軽量表示 (見た目が単純になる) を 1 段ずつ上げる
-        renderer.lite = liteLevel;
-        saveLite();
-        autoHoldUntil = now + 2500;
       }
     }
     const lap = Math.floor(vehicle.progress / track.length) + 1;
     ui.setStatus(
-      `${fps.toFixed(0)} fps · ${indoor ? '屋内' : `${settings.autoTime ? timeOfDay.label : '時間帯手動'} · ${settings.autoWeather ? weather.label : '天候手動'}`} (濡れ ${live.wet.toFixed(2)}) · 周回 ${lap} · 速度 ${vehicle.speed.toFixed(0)} mm/s · ドリフト ${((vehicle.driftAngle * 180) / Math.PI).toFixed(0)}° · ${fitPxPerMm(w, h).toFixed(2)} px/mm · 解像度 ×${(settings.renderScale * (settings.autoRes ? autoScale : 1)).toFixed(2)}${autoNoBlur ? ' · ブラー自動オフ' : ''}${liteLevel ? ` · 軽量 ${liteLevel}` : ''}`,
+      `${fps.toFixed(0)} fps · ${indoor ? '屋内' : `${settings.autoTime ? timeOfDay.label : '時間帯手動'} · ${settings.autoWeather ? weather.label : '天候手動'}`} (濡れ ${live.wet.toFixed(2)}) · 周回 ${lap} · 速度 ${vehicle.speed.toFixed(0)} mm/s · ドリフト ${((vehicle.driftAngle * 180) / Math.PI).toFixed(0)}° · ${fitPxPerMm(w, h).toFixed(2)} px/mm · 解像度 ×${(settings.renderScale * (settings.autoRes ? autoScale : 1)).toFixed(2)}${autoNoBlur ? ' · ブラー自動オフ' : ''}${Number(settings.lite) ? ` · 軽量 ${settings.lite}` : ''}`,
     );
   }
 }

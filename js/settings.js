@@ -41,6 +41,16 @@ export const CHOICES = [
     ],
     def: 'ridge',
   },
+  {
+    key: 'lite',
+    label: '軽量表示 (重いときの手動の切り替え)',
+    options: [
+      ['0', 'なし (質感あり)'],
+      ['1', '路面・地面を単色'],
+      ['2', 'さらに夜の光も単純'],
+    ],
+    def: '0',
+  },
 ];
 
 export const BOOLEANS = [

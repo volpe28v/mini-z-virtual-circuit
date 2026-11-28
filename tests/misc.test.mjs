@@ -148,3 +148,11 @@ test('設定: 診断表示 (処理時間の内訳) も保存されず、リロ�
   assert.equal(defaults().perf, false);
   assert.equal(sanitize({ perf: true }).perf, false);
 });
+
+test('設定: 軽量表示は既定がなし (質感あり) で、手動で選べる。不正な値は既定に戻る', () => {
+  assert.equal(defaults().lite, '0');
+  assert.equal(sanitize({ lite: '1' }).lite, '1');
+  assert.equal(sanitize({ lite: '2' }).lite, '2');
+  assert.equal(sanitize({ lite: '9' }).lite, '0');
+  assert.equal(sanitize({ lite: 1 }).lite, '0');
+});
