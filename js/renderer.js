@@ -20,8 +20,8 @@ const BEACH_SEA = 520; // 海: 波打ち際から外側へ (mm。画面の外ま
 const BEACH_TAPER = 380; // 砂浜の両端が草地へなじむ長さ (mm)
 const SAND_TILE_MM = 60;
 const PAD_LINE = 85; // ドリフトトラックの白い破線: 走行ラインの中心から左右 (mm)
-const CHUNK_MM = 400; // 周回の図形を、この長さごとの塊に分ける (画面に入る塊だけを描く)
-const PATH_STRIDE = 2; // 路面パスのサンプル間隔 (8mm)
+const CHUNK_MM = 160; // 周回の図形を、この長さごとの塊に分ける (画面に入る塊だけを描く。画面の半径 (約 125mm) より少し長い)
+const SIMPLIFY_MM = 0.1; // 図形の点を間引く許容誤差 (mm)。直線や緩いカーブでは、4mm 間隔の点を、最大 100mm おきまで減らす
 
 export class Renderer {
   constructor(canvas, track, textures) {
@@ -142,8 +142,62 @@ export class Renderer {
       let v = null;
       Object.defineProperty(p, name, { get: () => (v ||= mk(this.tex[name], TILE_MM[name])), enumerable: true });
     }
+    // 軽量表示用: テクスチャの平均色 (回転するパターンの全画面塗りは重いので、単色で置き換える)
+    const avg = (img) => {
+      const c = document.createElement('canvas');
+      c.width = c.height = 1;
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0, 1, 1);
+      const d = g.getImageData(0, 0, 1, 1).data;
+      return `rgb(${d[0]},${d[1]},${d[2]})`;
+    };
+    const solid = { asphalt: avg(this.tex.asphalt), grass: avg(this.tex.grass), gravel: avg(this.tex.gravel) };
+    for (const name of ['concrete', 'concreteDark']) {
+      let v = null;
+      Object.defineProperty(solid, name, { get: () => (v ||= avg(this.tex[name])), enumerable: true });
+    }
+    p.solid = solid;
+    // 軽量表示用の P: パターンの代わりに平均色 (単色) を返す。必要になるまでテクスチャは作らない
+    const lite = Object.create(p);
+    for (const n of ['asphalt', 'grass', 'gravel']) lite[n] = solid[n];
+    for (const n of ['concrete', 'concreteDark']) Object.defineProperty(lite, n, { get: () => solid[n] });
+    Object.defineProperty(p, 'lite', { value: lite, enumerable: false });
     this.patCache.set(ctx, p);
     return p;
+  }
+
+  // a..b (含む) の走行ライン上のサンプルを、折れ線の誤差が SIMPLIFY_MM 以内になるように間引いた添字の列。a と b は必ず含む
+  // (4mm 間隔の点は、半径 170mm のカーブでも誤差 0.012mm なので、細かすぎる。直線や緩いカーブでは、数十 mm おきで足りる)
+  _sampleIdx(a, b) {
+    const t = this.track;
+    const N = t.N;
+    const px = (i) => t.x[((i % N) + N) % N];
+    const py = (i) => t.y[((i % N) + N) % N];
+    const out = [a];
+    let s = a;
+    while (s < b) {
+      let e = s + 1;
+      while (e < b && e - s < 25) {
+        const c = e + 1;
+        const x0 = px(s);
+        const y0 = py(s);
+        const dx = px(c) - x0;
+        const dy = py(c) - y0;
+        const len = Math.hypot(dx, dy) || 1;
+        let ok = true;
+        for (let k = s + 1; k < c; k++) {
+          if (Math.abs((px(k) - x0) * dy - (py(k) - y0) * dx) / len > SIMPLIFY_MM) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) break;
+        e = c;
+      }
+      out.push(e);
+      s = e;
+    }
+    return out;
   }
 
   // 塊の組み立て用: a..b (含む) を size サンプルごとの区間に分ける。区間の境のサンプルは、前後の塊で共有する
@@ -233,11 +287,10 @@ export class Renderer {
     const W = st.trackWidth;
     const half = W / 2;
     // 路面と縁線: 周回に沿って約 400mm ごとの塊にする (画面に入る塊だけを描く)
-    const ch = Math.max(PATH_STRIDE * 8, Math.round(CHUNK_MM / t.ds));
-    const roadSet = this._chunkSet(this._chunkRanges(0, t.N, ch), ['road', 'left', 'right'], 30, (p, a, b) => {
-      const idx = [];
-      for (let i = a; i < b; i += PATH_STRIDE) idx.push(i);
-      idx.push(b);
+    const ch = Math.max(8, Math.round(CHUNK_MM / t.ds));
+    const hole = Math.max(1, half - 2.5); // 地面 (草・コンクリート) を塗らない範囲。路面より少し内側にして、境目に隙間を出さない
+    const roadSet = this._chunkSet(this._chunkRanges(0, t.N, ch), ['road', 'left', 'right', 'hole'], 30, (p, a, b) => {
+      const idx = this._sampleIdx(a, b);
       idx.forEach((i, k) => {
         this._off(p.road, i, half, k === 0);
         this._off(p.left, i, half, k === 0);
@@ -247,6 +300,9 @@ export class Renderer {
         this._off(p.right, idx[k], -half, k === idx.length - 1);
       }
       p.road.closePath();
+      idx.forEach((i, k) => this._off(p.hole, i, hole, k === 0));
+      for (let k = idx.length - 1; k >= 0; k--) this._off(p.hole, idx[k], -hole, false);
+      p.hole.closePath();
     });
 
     // 縁石 (赤白)・ランオフ: コーナーごとの塊
@@ -265,8 +321,9 @@ export class Renderer {
         for (let j = KERB_QUAD; j >= 0; j--) this._off(p, idx(c + j), d1, false);
         p.closePath();
       }
-      for (let j = a; j <= c; j++) this._off(P.kerbOuter, idx(j), d1 + side * 0.8, j === a);
-      for (let j = a; j <= c; j++) this._off(P.kerbInner, idx(j), d0 + side * 2, j === a);
+      const ix = this._sampleIdx(idx(a), idx(c));
+      ix.forEach((i, k) => this._off(P.kerbOuter, i, d1 + side * 0.8, k === 0));
+      ix.forEach((i, k) => this._off(P.kerbInner, i, d0 + side * 2, k === 0));
     };
 
     const runoffStrip = (P, corner, side, c0, c1) => {
@@ -275,8 +332,10 @@ export class Renderer {
       if (b - a < 12) return;
       const dBase = side * (half + KERB_W - 1);
       const idx = (c) => corner.i0 + c;
-      for (let c = a; c <= b; c++) this._off(P.runoff, idx(c), dBase, c === a);
-      for (let c = b; c >= a; c--) {
+      const ix = this._sampleIdx(idx(a), idx(b)).map((i) => i - corner.i0); // 角の添字に戻す
+      ix.forEach((c, k) => this._off(P.runoff, idx(c), dBase, k === 0));
+      for (let k = ix.length - 1; k >= 0; k--) {
+        const c = ix[k];
         const u = (c - a) / (b - a);
         const w = RUNOFF_W * Math.pow(Math.sin(Math.PI * u), 0.7);
         this._off(P.runoff, idx(c), dBase + side * w, false);
@@ -315,8 +374,9 @@ export class Renderer {
     const t = this.track;
     const out = [];
     const strip = (p, a, b, d0, d1) => {
-      for (let i = a; i <= b; i++) this._off(p, i, d0, i === a);
-      for (let i = b; i >= a; i--) this._off(p, i, d1, false);
+      const ix = this._sampleIdx(a, b);
+      ix.forEach((i, k) => this._off(p, i, d0, k === 0));
+      for (let k = ix.length - 1; k >= 0; k--) this._off(p, ix[k], d1, false);
       p.closePath();
     };
     for (const br of t.bridges) {
@@ -335,7 +395,7 @@ export class Renderer {
       const cx = half + 8; // 主ケーブルの位置 (路面の端のすぐ外)
       for (const side of [-1, 1]) {
         strip(o.girder, a, b, side * half, side * (half + 12));
-        for (let i = a; i <= b; i++) this._off(o.cables, i, side * cx, i === a);
+        this._sampleIdx(a, b).forEach((i, k) => this._off(o.cables, i, side * cx, k === 0));
         // ハンガーの付け根 (上から見ると点)
         for (let i = a + 8; i < b - 6; i += Math.round(46 / t.ds)) {
           const j = ((i % t.N) + t.N) % t.N;
@@ -375,7 +435,7 @@ export class Renderer {
       const u = Math.min(1, Math.max(0, x));
       return u * u * (3 - 2 * u);
     };
-    const ch = Math.max(20, Math.round(CHUNK_MM / t.ds));
+    const ch = Math.max(8, Math.round(CHUNK_MM / t.ds));
     return t.beaches.map((bc) => {
       const a = bc.i0;
       const b = bc.i1;
@@ -386,9 +446,10 @@ export class Renderer {
       const shore = (i) => half + (BEACH_SAND + BEACH_WET) * f(i);
       // 砂・濡れた砂・海・浅瀬: 周回に沿った約 400mm ごとの塊 (画面に入る塊だけを描く)
       const set = this._chunkSet(this._chunkRanges(a, b, ch), ['sand', 'wetBand', 'sea', 'shallow'], 60, (p, ca, cb) => {
+        const ix = this._sampleIdx(ca, cb);
         const strip = (path, d0, d1) => {
-          for (let i = ca; i <= cb; i++) this._off(path, i, sg * d0(i), i === ca);
-          for (let i = cb; i >= ca; i--) this._off(path, i, sg * d1(i), false);
+          ix.forEach((i, k) => this._off(path, i, sg * d0(i), k === 0));
+          for (let k = ix.length - 1; k >= 0; k--) this._off(path, ix[k], sg * d1(ix[k]), false);
           path.closePath();
         };
         strip(p.sand, () => half - 1, shore); // 濡れた砂の下も砂
@@ -662,11 +723,12 @@ export class Renderer {
     const t = this.track;
     const out = [];
     const strip = (p, a, b, d0, d1) => {
-      for (let i = a; i <= b; i++) this._off(p, i, d0, i === a);
-      for (let i = b; i >= a; i--) this._off(p, i, d1, false);
+      const ix = this._sampleIdx(a, b); // 点を間引く (直線では数十 mm おき)
+      ix.forEach((i, k) => this._off(p, i, d0, k === 0));
+      for (let k = ix.length - 1; k >= 0; k--) this._off(p, ix[k], d1, false);
       p.closePath();
     };
-    const ch = Math.max(20, Math.round(CHUNK_MM / t.ds));
+    const ch = Math.max(8, Math.round(CHUNK_MM / t.ds));
     for (const tu of t.tunnels) {
       const a = tu.i0;
       const b = tu.i1;
@@ -1049,7 +1111,7 @@ export class Renderer {
   buildMarks(st) {
     const rubber = simulateRubber(this.track, st);
     const set = new ChunkSet();
-    const PTS = 60; // 1 つの塊の点数 (約 900mm)
+    const PTS = 12; // 1 つの塊の点数 (約 180mm)
     const n = rubber.length / 2;
     for (let k = 0; k < n - 1; k += PTS) {
       const e = Math.min(n - 1, k + PTS); // 境の点は前後の塊で共有する
@@ -1111,7 +1173,8 @@ export class Renderer {
     if (!this.world) this.buildWorld(st);
     this._overview = overview;
     this.stats = { vertices: 0 }; // 1 フレームで処理した、周回の図形の頂点の数 (画面に入る塊だけを数える)
-    const blurOn = st.motionBlur > 0.01 && !overview;
+    const off = this.off; // 診断 (?off=...): 効果を 1 つずつ切って、重さの原因を実機で切り分ける
+    const blurOn = st.motionBlur > 0.01 && !overview && !(off && off.has('blur')) && !this.noBlur;
     const ctx = blurOn ? this.sctx : this.ctx;
     this._drawWorld(ctx, cam, st);
     const tb = this.perf ? performance.now() : 0;
@@ -1130,7 +1193,10 @@ export class Renderer {
 
   _drawWorld(ctx, cam, st) {
     const w = this.world;
-    const P = this._patterns(ctx);
+    const P0 = this._patterns(ctx);
+    // 軽量表示 (自動。1: 地面・路面・砂利を単色にする / 2: さらに夜の光を単純にする): パターンの全画面塗りは、画面が回転するので重い
+    const lite = this.lite || 0;
+    const P = lite >= 1 ? P0.lite : P0;
     const m = cameraMatrix(cam, this.pr);
     ctx.setTransform(m.a, m.b, m.c, m.d, m.e, m.f);
     const r = viewRadiusMm(cam, this.cssW, this.cssH) * 1.04 + 20;
@@ -1140,11 +1206,14 @@ export class Renderer {
     this._view = [gx, gy, gx + 2 * r, gy + 2 * r];
     const [vx0, vy0, vx1, vy1] = this._view;
     const stats = this.stats;
+    const off = this.off;
+    const skip = (n) => off && off.has(n);
     // 診断 (?perf): 段階ごとの所要時間 (ms) を this.perf に足していく。Safari の canvas は命令を CPU で処理するので、時間は塗りの重さも含む
     const pf = this.perf;
     let tp = pf ? performance.now() : 0;
     const lap = (name) => {
       if (!pf) return;
+      if (this.perfSync) ctx.getImageData(0, 0, 1, 1); // 診断 (?perf=sync): 段階ごとに、ここまでの描画を最後までやらせて測る
       const t = performance.now();
       pf[name] = (pf[name] || 0) + (t - tp);
       tp = t;
@@ -1153,8 +1222,22 @@ export class Renderer {
     const garage = this.theme === 'garage';
     const pad = this.theme === 'pad';
     // 芝 (大きな色むらはタイルに焼き込み済み)。地下駐車場は暗いコンクリートの床
-    ctx.fillStyle = garage ? P.concreteDark : pad ? '#050506' : P.grass; // ドリフトトラックは、マットの外を切って真っ黒にする (マットの縁がはっきり見える)
-    ctx.fillRect(gx, gy, 2 * r, 2 * r);
+    const rv = w.roadSet.visible(vx0, vy0, vx1, vy1, stats); // 路面と縁線 (約 160mm ごとの塊)
+    if (pad) {
+      ctx.fillStyle = '#050506'; // ドリフトトラックは、マットの外を切って真っ黒にする (マットの縁がはっきり見える)
+      ctx.fillRect(gx, gy, 2 * r, 2 * r);
+    } else {
+      // 地面 (草・コンクリート) は、路面に隠れる所を塗らない (回転するパターンの全画面塗りは重く、路面が画面の 7 割を占めるため)
+      ctx.fillStyle = garage ? P.concreteDark : P.grass;
+      if (rv) {
+        const ground = new Path2D();
+        ground.rect(gx, gy, 2 * r, 2 * r);
+        ground.addPath(rv.hole);
+        ctx.fill(ground, 'evenodd');
+      } else {
+        ctx.fillRect(gx, gy, 2 * r, 2 * r);
+      }
+    }
     lap('地面');
 
     const kv = w.kerbSet.visible(vx0, vy0, vx1, vy1, stats); // 縁石・ランオフ (コーナーごとの塊)
@@ -1167,9 +1250,9 @@ export class Renderer {
       ctx.stroke(kv.runoff);
     }
     lap('ランオフ');
-    if (w.beaches.length) this._drawBeaches(ctx);
+    if (w.beaches.length && !skip('beach')) this._drawBeaches(ctx);
     lap('砂浜');
-    if (w.bridges.length) this._drawBridgeWater(ctx);
+    if (w.bridges.length && !skip('bridge')) this._drawBridgeWater(ctx);
     lap('川');
 
     const wet = Math.min(1, Math.max(0, st.wet || 0));
@@ -1190,19 +1273,18 @@ export class Renderer {
 
     lap('縁石');
     // 雨: 芝・砂利・縁石をまとめて少し暗く
-    if (wet > 0.01) {
+    if (wet > 0.01 && !skip('wet')) {
       ctx.fillStyle = `rgba(4,12,22,${(0.2 * wet).toFixed(3)})`;
       ctx.fillRect(gx, gy, 2 * r, 2 * r);
     }
 
     // 路面
-    const rv = w.roadSet.visible(vx0, vy0, vx1, vy1, stats); // 路面と縁線 (約 400mm ごとの塊)
     ctx.fillStyle = garage ? P.concrete : P.asphalt;
     if (pad) this._drawPadFloor(ctx, w.pad, P);
     else if (rv) ctx.fill(rv.road);
     if (garage) this._drawGarageFloor(ctx, w.garage);
     lap('路面');
-    if (wet > 0.01) {
+    if (wet > 0.01 && !skip('wet')) {
       // 濡れたアスファルトは暗く青みがかり、水たまりが光る
       ctx.fillStyle = `rgba(8,16,30,${(0.45 * wet).toFixed(3)})`;
       if (rv) ctx.fill(rv.road);
@@ -1223,7 +1305,7 @@ export class Renderer {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = 'rgba(0,0,0,0.055)';
-    const mv = this.marks.rubber.visible(vx0, vy0, vx1, vy1, stats);
+    const mv = skip('rubber') ? null : this.marks.rubber.visible(vx0, vy0, vx1, vy1, stats);
     if (mv) {
       ctx.lineWidth = Math.min(60, w.W * 0.6);
       ctx.stroke(mv.rubber);
@@ -1237,7 +1319,7 @@ export class Renderer {
       }
     }
     lap('黒ずみ');
-    if (this.skids && !this._overview) {
+    if (this.skids && !this._overview && !skip('skid')) {
       const f = 1 - 0.6 * wet; // 濡れた路面では痕が薄い
       const alphas = [0.09 * f, 0.15 * f, 0.24 * f];
       const done = this._skidPaths(vx0, vy0, vx1, vy1);
@@ -1267,24 +1349,24 @@ export class Renderer {
     }
 
     lap('縁線');
-    if (w.tunnels.length) this._drawTunnels(ctx, P);
+    if (w.tunnels.length && !skip('tunnel')) this._drawTunnels(ctx, P);
     lap('トンネル');
-    if (w.bridges.length) this._drawBridges(ctx);
+    if (w.bridges.length && !skip('bridge')) this._drawBridges(ctx);
     lap('橋');
     if (!pad) this._drawFinishLine(ctx, w.W);
     if (!garage && !pad && st.jump > 0) this._drawJumpMarks(ctx, w.W);
     if (garage) this._drawPillars(ctx, w.garage);
     lap('マーク');
-    if (!this._overview && this.smoke && st.smoke > 0) this._drawSmoke(ctx, cam, r, wet);
+    if (!this._overview && this.smoke && st.smoke > 0 && !skip('smoke')) this._drawSmoke(ctx, cam, r, wet);
     lap('煙');
-    if (!this._overview) this._drawLighting(ctx, cam, st, w, r, m, wet);
+    if (!this._overview && !skip('light')) this._drawLighting(ctx, cam, st, w, r, m, wet, lite >= 2);
     lap('光');
     const rain = Math.min(1, Math.max(0, st.rain ?? st.wet ?? 0));
-    if (rain > 0.2 && !this._overview) this._drawRain(ctx, cam, r, rain);
+    if (rain > 0.2 && !this._overview && !skip('rain')) this._drawRain(ctx, cam, r, rain);
     lap('雨');
-    if (w.tunnels.length) this._drawTunnelLights(ctx, m);
+    if (w.tunnels.length && !skip('tunnel')) this._drawTunnelLights(ctx, m);
     lap('トンネル光');
-    if (!this._overview && this.smoke) this._drawSparks(ctx, m);
+    if (!this._overview && this.smoke && !skip('spark')) this._drawSparks(ctx, m);
     lap('火花');
   }
 
@@ -1330,7 +1412,7 @@ export class Renderer {
   }
 
   // 夕方・夜: 全体を暗く色づけ (ヘッドライトの届く範囲だけ明るく残す)、街灯の光だまり、濡れた路面への反射
-  _drawLighting(ctx, cam, st, w, viewR, m, wet) {
+  _drawLighting(ctx, cam, st, w, viewR, m, wet, simple = false) {
     const dark = Math.min(1, Math.max(0, st.dark || 0));
     const warm = Math.min(1, Math.max(0, st.warm || 0));
     if (dark < 0.01 && warm < 0.01) return;
@@ -1347,16 +1429,22 @@ export class Renderer {
     // 光の中心: 車の前方 (画面の上) 約 120mm
     const cx = cam.ax * this.pr;
     const cy = cam.ay * this.pr - 120 * k;
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, 200 * k);
-    const aIn = a * (1 - 0.7 * on);
-    g.addColorStop(0, `rgba(${col},${aIn.toFixed(3)})`);
-    g.addColorStop(1, `rgba(${col},${a.toFixed(3)})`);
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, W, H);
+    if (simple) {
+      // 軽量表示: 全画面のグラデーションをやめ、単色の半透明で暗くするだけ (単色の塗りはほぼ無料)。ヘッドライトの光だまりも省く
+      ctx.fillStyle = `rgba(${col},${(a * (1 - 0.35 * on)).toFixed(3)})`;
+      ctx.fillRect(0, 0, W, H);
+    } else {
+      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, 200 * k);
+      const aIn = a * (1 - 0.7 * on);
+      g.addColorStop(0, `rgba(${col},${aIn.toFixed(3)})`);
+      g.addColorStop(1, `rgba(${col},${a.toFixed(3)})`);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+    }
 
     ctx.globalCompositeOperation = 'lighter';
     // ヘッドライトの光 (暖色) と、濡れた路面への縦長の反射
-    if (on > 0.01) {
+    if (on > 0.01 && !simple) {
       const bx = cam.ax * this.pr;
       const by = cam.ay * this.pr - 110 * k;
       const rr = 170 * k;

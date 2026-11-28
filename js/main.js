@@ -12,6 +12,8 @@ import { createUI } from './ui.js';
 
 const params = new URLSearchParams(location.search);
 const overviewParamPerf = params.has('perf');
+// 診断 (?off=light,rain,...): 効果を 1 つずつ切る。名前: blur, light, rain, wet, smoke, spark, tunnel, bridge, beach, skid, rubber。? だけ付けて数える用に ?perf と併せて使う
+const offSet = new Set((params.get('off') || '').split(',').map((v) => v.trim()).filter(Boolean));
 const overviewParam = params.has('overview'); // コース全体の俯瞰 (確認用。設定の「コース全体を表示」でも切り替えられる)
 
 let storage = null;
@@ -74,13 +76,34 @@ function applyBrightness() {
 
 // 解像度の自動調整: フレームレートが落ちたら描画解像度を段階的に下げる (保存して次回も使う)
 const AUTO_KEY = 'mzvc.autoScale.v1';
-const AUTO_MIN = 0.5;
+const AUTO_MIN = 0.4;
 let autoScale = 1;
 try {
   const v = Number(storage && storage.getItem(AUTO_KEY));
   if (v >= AUTO_MIN && v <= 1) autoScale = v;
 } catch {
   /* 読めなくても既定 (1) で続ける */
+}
+// 画質の自動調整 (解像度のほかに、まずモーションブラーを切り、解像度が下限になっても重ければ「軽量表示」にする。保存して次回も使う)
+//   軽量表示 1: 地面・路面・砂利のパターン (回転する全画面塗り。重い) を単色にする / 2: さらに夜の光のグラデーションを単色にする
+const LITE_KEY = 'mzvc.lite.v1';
+let liteLevel = 0;
+let autoNoBlur = false;
+try {
+  const [l, b] = String((storage && storage.getItem(LITE_KEY)) || '0,0').split(',');
+  liteLevel = Math.min(2, Math.max(0, Number(l) | 0));
+  autoNoBlur = b === '1';
+} catch {
+  /* 読めなくても既定で続ける */
+}
+renderer.lite = liteLevel;
+renderer.noBlur = autoNoBlur;
+function saveLite() {
+  try {
+    if (storage) storage.setItem(LITE_KEY, `${liteLevel},${autoNoBlur ? 1 : 0}`);
+  } catch {
+    /* 保存できなくても動作は続ける */
+  }
 }
 function saveAutoScale() {
   try {
@@ -105,6 +128,11 @@ const ui = createUI(settings, {
     else if (REBUILD_KEYS.has(key)) scheduleRebuild();
     if (key === 'brightness') applyBrightness();
     if (key === 'renderScale' || key === 'autoRes') resize();
+    if (key === 'motionBlur' && autoNoBlur) {
+      autoNoBlur = false; // ブラーの値を自分で変えたら、自動で切った状態を解く
+      renderer.noBlur = false;
+      saveLite();
+    }
     if (key === 'playing') {
       if (settings.playing) acquireWakeLock();
       last = performance.now();
@@ -117,6 +145,11 @@ const ui = createUI(settings, {
     if (track.course.id !== settings.course) applyCourse();
     autoScale = 1;
     saveAutoScale();
+    liteLevel = 0;
+    autoNoBlur = false;
+    renderer.lite = 0;
+    renderer.noBlur = false;
+    saveLite();
     applyBrightness();
     resize();
     scheduleRebuild();
@@ -159,10 +192,15 @@ let perfFrames = 0;
 let perfAt = performance.now();
 const perfOn = () => overviewParamPerf || settings.perf;
 
+const frameDts = []; // 直近のフレーム間隔 (ms)。画面の更新が 30Hz に制限されている端末 (低電力モードなど) を見分ける
 function frame(now) {
   requestAnimationFrame(frame);
+  frameDts.push(now - last);
+  if (frameDts.length > 150) frameDts.shift();
   const perf = perfOn();
   renderer.perf = perf ? perfStages : null;
+  renderer.perfSync = params.get('perf') === 'sync';
+  renderer.off = offSet.size ? offSet : null;
   const tA = perf ? performance.now() : 0;
   let dt = (now - last) / 1000;
   last = now;
@@ -247,7 +285,7 @@ function frame(now) {
         `JS: 更新 ${(perfUpd / n).toFixed(2)} + 描画 ${(perfRen / n).toFixed(2)} = ${((perfUpd + perfRen) / n).toFixed(2)} ms`,
         ...rows,
         `頂点 ${renderer.stats ? renderer.stats.vertices : '-'} · 煙 ${smoke.count} · 火花 ${smoke.sparkCount}`,
-        `DPR ${window.devicePixelRatio || 1} · 解像度 ×${sc} · ブラー ${settings.motionBlur}`,
+        `DPR ${window.devicePixelRatio || 1} · 解像度 ×${sc} · ブラー ${autoNoBlur ? '自動オフ' : settings.motionBlur} · 軽量 ${liteLevel}${offSet.size ? ` · 切: ${[...offSet].join(',')}` : ''}`,
       ].join('\n');
       perfEl.hidden = false;
       for (const k of Object.keys(perfStages)) delete perfStages[k];
@@ -264,14 +302,34 @@ function frame(now) {
     fps = (frames * 1000) / (now - fpsAt);
     frames = 0;
     fpsAt = now;
-    if (settings.autoRes && settings.playing && now > autoHoldUntil && fps < 50 && autoScale > AUTO_MIN) {
-      autoScale = Math.max(AUTO_MIN, Math.round(autoScale * 85) / 100);
-      saveAutoScale();
-      resize();
+    // 30fps 付近で安定している (間隔のばらつきが小さい) ときは、画面の更新が 30Hz に制限された端末かもしれないので、これ以上は下げない
+    let stable30 = false;
+    if (frameDts.length >= 60) {
+      const a = [...frameDts].sort((x, y) => x - y);
+      const p10 = a[Math.floor(a.length * 0.1)];
+      const p90 = a[Math.floor(a.length * 0.9)];
+      stable30 = p10 > 29 && p10 < 38 && p90 / p10 < 1.25;
+    }
+    if (settings.autoRes && settings.playing && now > autoHoldUntil && fps < 50 && !stable30) {
+      if (settings.motionBlur > 0.01 && !autoNoBlur) {
+        autoNoBlur = true; // 1 段目: モーションブラー (全画面の複写) を切る
+        renderer.noBlur = true;
+        saveLite();
+        autoHoldUntil = now + 2500;
+      } else if (autoScale > AUTO_MIN) {
+        autoScale = Math.max(AUTO_MIN, Math.round(autoScale * 85) / 100);
+        saveAutoScale();
+        resize();
+      } else if (liteLevel < 2 && fps < 40) {
+        liteLevel++; // 解像度が下限でも 40fps に届かない: 軽量表示 (見た目が単純になる) を 1 段ずつ上げる
+        renderer.lite = liteLevel;
+        saveLite();
+        autoHoldUntil = now + 2500;
+      }
     }
     const lap = Math.floor(vehicle.progress / track.length) + 1;
     ui.setStatus(
-      `${fps.toFixed(0)} fps · ${indoor ? '屋内' : `${settings.autoTime ? timeOfDay.label : '時間帯手動'} · ${settings.autoWeather ? weather.label : '天候手動'}`} (濡れ ${live.wet.toFixed(2)}) · 周回 ${lap} · 速度 ${vehicle.speed.toFixed(0)} mm/s · ドリフト ${((vehicle.driftAngle * 180) / Math.PI).toFixed(0)}° · ${fitPxPerMm(w, h).toFixed(2)} px/mm · 解像度 ×${(settings.renderScale * (settings.autoRes ? autoScale : 1)).toFixed(2)}`,
+      `${fps.toFixed(0)} fps · ${indoor ? '屋内' : `${settings.autoTime ? timeOfDay.label : '時間帯手動'} · ${settings.autoWeather ? weather.label : '天候手動'}`} (濡れ ${live.wet.toFixed(2)}) · 周回 ${lap} · 速度 ${vehicle.speed.toFixed(0)} mm/s · ドリフト ${((vehicle.driftAngle * 180) / Math.PI).toFixed(0)}° · ${fitPxPerMm(w, h).toFixed(2)} px/mm · 解像度 ×${(settings.renderScale * (settings.autoRes ? autoScale : 1)).toFixed(2)}${autoNoBlur ? ' · ブラー自動オフ' : ''}${liteLevel ? ` · 軽量 ${liteLevel}` : ''}`,
     );
   }
 }
