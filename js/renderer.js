@@ -1114,6 +1114,7 @@ export class Renderer {
     const blurOn = st.motionBlur > 0.01 && !overview;
     const ctx = blurOn ? this.sctx : this.ctx;
     this._drawWorld(ctx, cam, st);
+    const tb = this.perf ? performance.now() : 0;
     if (blurOn) {
       const ratio = Math.min(1, Math.max(0.35, vehicle.speed / Math.max(1, st.speed * 0.8)));
       const m = this.ctx;
@@ -1122,6 +1123,7 @@ export class Renderer {
       m.drawImage(this.scene, 0, 0);
       m.globalAlpha = 1;
     }
+    if (this.perf) this.perf['ブラー複写'] = (this.perf['ブラー複写'] || 0) + performance.now() - tb;
     if (st.showCar && !overview) this._drawDebugCar(this.ctx, cam, st, vehicle);
     if (overview) this._drawOverviewCar(this.ctx, cam, vehicle);
   }
@@ -1138,12 +1140,22 @@ export class Renderer {
     this._view = [gx, gy, gx + 2 * r, gy + 2 * r];
     const [vx0, vy0, vx1, vy1] = this._view;
     const stats = this.stats;
+    // 診断 (?perf): 段階ごとの所要時間 (ms) を this.perf に足していく。Safari の canvas は命令を CPU で処理するので、時間は塗りの重さも含む
+    const pf = this.perf;
+    let tp = pf ? performance.now() : 0;
+    const lap = (name) => {
+      if (!pf) return;
+      const t = performance.now();
+      pf[name] = (pf[name] || 0) + (t - tp);
+      tp = t;
+    };
 
     const garage = this.theme === 'garage';
     const pad = this.theme === 'pad';
     // 芝 (大きな色むらはタイルに焼き込み済み)。地下駐車場は暗いコンクリートの床
     ctx.fillStyle = garage ? P.concreteDark : pad ? '#050506' : P.grass; // ドリフトトラックは、マットの外を切って真っ黒にする (マットの縁がはっきり見える)
     ctx.fillRect(gx, gy, 2 * r, 2 * r);
+    lap('地面');
 
     const kv = w.kerbSet.visible(vx0, vy0, vx1, vy1, stats); // 縁石・ランオフ (コーナーごとの塊)
     if (!garage && !pad && kv) {
@@ -1154,8 +1166,11 @@ export class Renderer {
       ctx.lineWidth = 1.2;
       ctx.stroke(kv.runoff);
     }
+    lap('ランオフ');
     if (w.beaches.length) this._drawBeaches(ctx);
+    lap('砂浜');
     if (w.bridges.length) this._drawBridgeWater(ctx);
+    lap('川');
 
     const wet = Math.min(1, Math.max(0, st.wet || 0));
     // 縁石 (赤白) + 汚れ + 立体感の線 (ドリフトトラックには無い)
@@ -1173,6 +1188,7 @@ export class Renderer {
       ctx.stroke(kv.kerbInner);
     }
 
+    lap('縁石');
     // 雨: 芝・砂利・縁石をまとめて少し暗く
     if (wet > 0.01) {
       ctx.fillStyle = `rgba(4,12,22,${(0.2 * wet).toFixed(3)})`;
@@ -1185,6 +1201,7 @@ export class Renderer {
     if (pad) this._drawPadFloor(ctx, w.pad, P);
     else if (rv) ctx.fill(rv.road);
     if (garage) this._drawGarageFloor(ctx, w.garage);
+    lap('路面');
     if (wet > 0.01) {
       // 濡れたアスファルトは暗く青みがかり、水たまりが光る
       ctx.fillStyle = `rgba(8,16,30,${(0.45 * wet).toFixed(3)})`;
@@ -1201,6 +1218,7 @@ export class Renderer {
       }
     }
 
+    lap('濡れ');
     // ラバーライン (走行ラインの黒ずみ) とタイヤ痕
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -1218,6 +1236,7 @@ export class Renderer {
         ctx.stroke(mv.rubber);
       }
     }
+    lap('黒ずみ');
     if (this.skids && !this._overview) {
       const f = 1 - 0.6 * wet; // 濡れた路面では痕が薄い
       const alphas = [0.09 * f, 0.15 * f, 0.24 * f];
@@ -1237,6 +1256,7 @@ export class Renderer {
       }
     }
 
+    lap('タイヤ痕');
     // 路面端の白線 (ドリフトトラックの白い破線は、路面と一緒に描く)
     ctx.lineCap = 'butt';
     if (!pad && rv) {
@@ -1246,17 +1266,26 @@ export class Renderer {
       ctx.stroke(rv.right);
     }
 
+    lap('縁線');
     if (w.tunnels.length) this._drawTunnels(ctx, P);
+    lap('トンネル');
     if (w.bridges.length) this._drawBridges(ctx);
+    lap('橋');
     if (!pad) this._drawFinishLine(ctx, w.W);
     if (!garage && !pad && st.jump > 0) this._drawJumpMarks(ctx, w.W);
     if (garage) this._drawPillars(ctx, w.garage);
+    lap('マーク');
     if (!this._overview && this.smoke && st.smoke > 0) this._drawSmoke(ctx, cam, r, wet);
+    lap('煙');
     if (!this._overview) this._drawLighting(ctx, cam, st, w, r, m, wet);
+    lap('光');
     const rain = Math.min(1, Math.max(0, st.rain ?? st.wet ?? 0));
     if (rain > 0.2 && !this._overview) this._drawRain(ctx, cam, r, rain);
+    lap('雨');
     if (w.tunnels.length) this._drawTunnelLights(ctx, m);
+    lap('トンネル光');
     if (!this._overview && this.smoke) this._drawSparks(ctx, m);
+    lap('火花');
   }
 
   // 地下駐車場の床: 駐車枠の線、駐車している車。柱は縁石のあとで描く (_drawPillars)

@@ -11,6 +11,7 @@ import { SkidMarks } from './skids.js';
 import { createUI } from './ui.js';
 
 const params = new URLSearchParams(location.search);
+const overviewParamPerf = params.has('perf');
 const overviewParam = params.has('overview'); // コース全体の俯瞰 (確認用。設定の「コース全体を表示」でも切り替えられる)
 
 let storage = null;
@@ -146,8 +147,23 @@ let fpsAt = last;
 let fps = 0;
 const cam = { px: 0, py: 0, heading: 0, k: 1, ax: 0, ay: 0 };
 
+// ---- 診断表示 (?perf、または設定の「診断」): 1 フレームの処理時間の内訳を、画面の左下に出す ----
+const perfEl = document.createElement('pre');
+perfEl.id = 'perf';
+perfEl.hidden = true;
+document.body.appendChild(perfEl);
+const perfStages = {}; // 描画の段階ごとの合計 (ms)。renderer が足していく
+let perfUpd = 0; // 更新 (車・煙・タイヤ痕) の合計 (ms)
+let perfRen = 0; // 描画 (JS が canvas に命令を出す時間) の合計 (ms)
+let perfFrames = 0;
+let perfAt = performance.now();
+const perfOn = () => overviewParamPerf || settings.perf;
+
 function frame(now) {
   requestAnimationFrame(frame);
+  const perf = perfOn();
+  renderer.perf = perf ? perfStages : null;
+  const tA = perf ? performance.now() : 0;
   let dt = (now - last) / 1000;
   last = now;
   if (!(dt > 0)) dt = 0;
@@ -188,6 +204,7 @@ function frame(now) {
     smoke.update(dt, vehicle, live);
   }
 
+  const tB = perf ? performance.now() : 0;
   const w = window.innerWidth;
   const h = window.innerHeight;
   const overview = overviewParam || settings.overview;
@@ -211,6 +228,36 @@ function frame(now) {
     cam.ay = h * settings.carY;
   }
   renderer.render(cam, live, vehicle, overview);
+  if (perf) {
+    const tC = performance.now();
+    perfUpd += tB - tA;
+    perfRen += tC - tB;
+    perfFrames++;
+    if (tC - perfAt >= 500) {
+      const n = perfFrames;
+      const fpsNow = (n * 1000) / (tC - perfAt);
+      const rows = Object.entries(perfStages)
+        .map(([k, v]) => [k, v / n])
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 8)
+        .map(([k, v]) => `${k.padEnd(8, '　')} ${v.toFixed(2)} ms`);
+      const sc = (settings.renderScale * (settings.autoRes ? autoScale : 1)).toFixed(2);
+      perfEl.textContent = [
+        `${fpsNow.toFixed(1)} fps (間隔 ${(1000 / fpsNow).toFixed(1)} ms) · ${track.course.id}`,
+        `JS: 更新 ${(perfUpd / n).toFixed(2)} + 描画 ${(perfRen / n).toFixed(2)} = ${((perfUpd + perfRen) / n).toFixed(2)} ms`,
+        ...rows,
+        `頂点 ${renderer.stats ? renderer.stats.vertices : '-'} · 煙 ${smoke.count} · 火花 ${smoke.sparkCount}`,
+        `DPR ${window.devicePixelRatio || 1} · 解像度 ×${sc} · ブラー ${settings.motionBlur}`,
+      ].join('\n');
+      perfEl.hidden = false;
+      for (const k of Object.keys(perfStages)) delete perfStages[k];
+      perfUpd = perfRen = 0;
+      perfFrames = 0;
+      perfAt = tC;
+    }
+  } else if (!perfEl.hidden) {
+    perfEl.hidden = true;
+  }
 
   frames++;
   if (now - fpsAt >= 1000) {

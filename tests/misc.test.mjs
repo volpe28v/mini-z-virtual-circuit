@@ -143,3 +143,8 @@ test('設定: コース全体の表示 (確認用) は、保存されていて�
   assert.equal(r.overview, false);
   assert.equal(r.speed, 700); // ほかの設定は復元される
 });
+
+test('設定: 診断表示 (処理時間の内訳) も保存されず、リロードで必ずオフに戻る', () => {
+  assert.equal(defaults().perf, false);
+  assert.equal(sanitize({ perf: true }).perf, false);
+});

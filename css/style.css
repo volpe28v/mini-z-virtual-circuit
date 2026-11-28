@@ -208,3 +208,23 @@ body.ui-hidden #panel {
   font-size: 12px;
   margin: 4px 0 0;
 }
+
+/* 診断表示 (?perf): 1 フレームの処理時間の内訳 */
+#perf {
+  position: fixed;
+  left: max(6px, env(safe-area-inset-left));
+  bottom: max(6px, env(safe-area-inset-bottom));
+  margin: 0;
+  padding: 6px 8px;
+  max-width: 70vw;
+  font: 11px/1.35 ui-monospace, Menlo, monospace;
+  color: #9dffa8;
+  background: rgba(0, 0, 0, 0.62);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  pointer-events: none;
+  z-index: 60;
+}
+#perf[hidden] {
+  display: none;
+}

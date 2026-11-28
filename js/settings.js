@@ -46,6 +46,7 @@ export const CHOICES = [
 export const BOOLEANS = [
   { key: 'showCar', label: '仮想車両を表示 (デバッグ)', def: false },
   { key: 'overview', label: 'コース全体を表示 (確認用。走行は続く)', def: false },
+  { key: 'perf', label: '診断: 処理時間の内訳を画面に出す (確認用)', def: false },
   { key: 'autoTime', label: '時間帯を自動で変える (昼→夕方→夜)', def: true },
   { key: 'autoWeather', label: '天候を自動で変える (晴れ→雨→晴れ)', def: true },
   { key: 'autoRes', label: '重いときは解像度を自動で下げる', def: true },
@@ -88,6 +89,7 @@ export function sanitize(raw) {
     if (c.options.some(([v]) => v === raw[c.key])) out[c.key] = raw[c.key];
   }
   out.overview = false; // コース全体の表示 (確認用) は保存した値を使わない。リロードすると必ず通常の画面に戻る
+  out.perf = false; // 診断表示も同じ
   // 旧バージョンの保存値が旧既定値のままなら、新しい既定値を使う
   const savedVersion = typeof raw.version === 'number' ? raw.version : 1;
   for (const m of MIGRATIONS) {
