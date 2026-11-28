@@ -1,6 +1,6 @@
 // Service Worker: 初回読み込み後はオフラインでも動く。配置ディレクトリがスコープになる。
 // ファイル構成を変えたら ASSETS を更新し、CACHE のバージョンを上げる。
-const CACHE = 'mzvc-v28';
+const CACHE = 'mzvc-v29';
 const ASSETS = [
   './',
   'index.html',
@@ -18,6 +18,7 @@ const ASSETS = [
   'js/skids.js',
   'js/padart.js',
   'js/textures.js',
+  'js/chunks.js',
   'js/renderer.js',
   'js/ui.js',
   'icons/icon-192.png',

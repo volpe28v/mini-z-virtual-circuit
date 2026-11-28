@@ -4,6 +4,7 @@ import { simulateRubber } from './marks.js';
 import { TILE_MM } from './textures.js';
 import { smokeSize, smokeAlpha } from './smoke.js';
 import { buildPadArt, drawPadArt, makeRng } from './padart.js';
+import { ChunkSet, overlaps } from './chunks.js';
 
 const KERB_W = 18; // 縁石の幅 (mm)
 const KERB_QUAD = 7; // 縁石 1 区画 = 7 サンプル (約 28mm)
@@ -19,6 +20,7 @@ const BEACH_SEA = 520; // 海: 波打ち際から外側へ (mm。画面の外ま
 const BEACH_TAPER = 380; // 砂浜の両端が草地へなじむ長さ (mm)
 const SAND_TILE_MM = 60;
 const PAD_LINE = 85; // ドリフトトラックの白い破線: 走行ラインの中心から左右 (mm)
+const CHUNK_MM = 400; // 周回の図形を、この長さごとの塊に分ける (画面に入る塊だけを描く)
 const PATH_STRIDE = 2; // 路面パスのサンプル間隔 (8mm)
 
 export class Renderer {
@@ -144,11 +146,42 @@ export class Renderer {
     return p;
   }
 
+  // 塊の組み立て用: a..b (含む) を size サンプルごとの区間に分ける。区間の境のサンプルは、前後の塊で共有する
+  _chunkRanges(a, b, size) {
+    const out = [];
+    for (let s = a; s < b; s += size) out.push([s, Math.min(b, s + size)]);
+    if (out.length === 0) out.push([a, b]);
+    return out;
+  }
+
+  // ranges ごとに fn(paths, a, b, k, last) で図形 (名前 → Path2D) を作り、_off が通った点の外接矩形 (pad 広げる) と数を記録する
+  _chunkSet(ranges, names, pad, fn) {
+    const set = new ChunkSet();
+    ranges.forEach(([a, b], k) => {
+      const paths = {};
+      for (const n of names) paths[n] = new Path2D();
+      this._bb = [1e9, 1e9, -1e9, -1e9, 0];
+      fn(paths, a, b, k, k === ranges.length - 1);
+      const bb = this._bb;
+      this._bb = null;
+      if (bb[4] > 0) set.add([bb[0] - pad, bb[1] - pad, bb[2] + pad, bb[3] + pad], paths, bb[4]);
+    });
+    return set;
+  }
+
   _off(path, i, d, first) {
     const t = this.track;
     const j = ((i % t.N) + t.N) % t.N;
     const x = t.x[j] + this.nx[j] * d;
     const y = t.y[j] + this.ny[j] * d;
+    const bb = this._bb;
+    if (bb) {
+      if (x < bb[0]) bb[0] = x;
+      if (y < bb[1]) bb[1] = y;
+      if (x > bb[2]) bb[2] = x;
+      if (y > bb[3]) bb[3] = y;
+      bb[4]++;
+    }
     if (first) path.moveTo(x, y);
     else path.lineTo(x, y);
   }
@@ -199,29 +232,25 @@ export class Renderer {
     const t = this.track;
     const W = st.trackWidth;
     const half = W / 2;
-    const road = new Path2D();
-    const leftEdge = new Path2D();
-    const rightEdge = new Path2D();
-    for (let i = 0, first = true; i < t.N; i += PATH_STRIDE, first = false) {
-      this._off(road, i, half, first);
-      this._off(leftEdge, i, half, first);
-    }
-    road.closePath();
-    leftEdge.closePath();
-    for (let i = 0, first = true; i < t.N; i += PATH_STRIDE, first = false) {
-      this._off(road, i, -half, first);
-      this._off(rightEdge, i, -half, first);
-    }
-    road.closePath();
-    rightEdge.closePath();
+    // 路面と縁線: 周回に沿って約 400mm ごとの塊にする (画面に入る塊だけを描く)
+    const ch = Math.max(PATH_STRIDE * 8, Math.round(CHUNK_MM / t.ds));
+    const roadSet = this._chunkSet(this._chunkRanges(0, t.N, ch), ['road', 'left', 'right'], 30, (p, a, b) => {
+      const idx = [];
+      for (let i = a; i < b; i += PATH_STRIDE) idx.push(i);
+      idx.push(b);
+      idx.forEach((i, k) => {
+        this._off(p.road, i, half, k === 0);
+        this._off(p.left, i, half, k === 0);
+      });
+      for (let k = idx.length - 1; k >= 0; k--) {
+        this._off(p.road, idx[k], -half, false);
+        this._off(p.right, idx[k], -half, k === idx.length - 1);
+      }
+      p.road.closePath();
+    });
 
-    const red = new Path2D();
-    const white = new Path2D();
-    const kerbOuter = new Path2D();
-    const kerbInner = new Path2D();
-    const runoff = new Path2D();
-
-    const kerb = (corner, side, c0, c1) => {
+    // 縁石 (赤白)・ランオフ: コーナーごとの塊
+    const kerb = (P, corner, side, c0, c1) => {
       const a = Math.round(c0);
       const b = Math.round(c1);
       if (b - a < KERB_QUAD * 3) return;
@@ -231,37 +260,43 @@ export class Renderer {
       let q = 0;
       let c = a;
       for (; c + KERB_QUAD <= b; c += KERB_QUAD, q++) {
-        const p = q & 1 ? white : red;
+        const p = q & 1 ? P.white : P.red;
         for (let j = 0; j <= KERB_QUAD; j++) this._off(p, idx(c + j), d0, j === 0);
         for (let j = KERB_QUAD; j >= 0; j--) this._off(p, idx(c + j), d1, false);
         p.closePath();
       }
-      for (let j = a; j <= c; j++) this._off(kerbOuter, idx(j), d1 + side * 0.8, j === a);
-      for (let j = a; j <= c; j++) this._off(kerbInner, idx(j), d0 + side * 2, j === a);
+      for (let j = a; j <= c; j++) this._off(P.kerbOuter, idx(j), d1 + side * 0.8, j === a);
+      for (let j = a; j <= c; j++) this._off(P.kerbInner, idx(j), d0 + side * 2, j === a);
     };
 
-    const runoffStrip = (corner, side, c0, c1) => {
+    const runoffStrip = (P, corner, side, c0, c1) => {
       const a = Math.round(c0);
       const b = Math.round(c1);
       if (b - a < 12) return;
       const dBase = side * (half + KERB_W - 1);
       const idx = (c) => corner.i0 + c;
-      for (let c = a; c <= b; c++) this._off(runoff, idx(c), dBase, c === a);
+      for (let c = a; c <= b; c++) this._off(P.runoff, idx(c), dBase, c === a);
       for (let c = b; c >= a; c--) {
         const u = (c - a) / (b - a);
         const w = RUNOFF_W * Math.pow(Math.sin(Math.PI * u), 0.7);
-        this._off(runoff, idx(c), dBase + side * w, false);
+        this._off(P.runoff, idx(c), dBase + side * w, false);
       }
-      runoff.closePath();
+      P.runoff.closePath();
     };
 
+    const kerbSet = new ChunkSet();
     for (const co of this.corners) {
       const L = co.b - co.a;
       const inside = co.sign; // κ > 0 の内側は法線側
       const outside = -co.sign;
-      kerb(co, inside, co.a + 0.15 * L, co.b - 0.15 * L);
-      kerb(co, outside, co.a + 0.3 * L, Math.min(co.b + 0.1 * L, co.b + 12));
-      if (this.theme !== 'garage') runoffStrip(co, outside, co.a + 0.3 * L, co.b + 0.2 * L);
+      const P = { red: new Path2D(), white: new Path2D(), kerbOuter: new Path2D(), kerbInner: new Path2D(), runoff: new Path2D() };
+      this._bb = [1e9, 1e9, -1e9, -1e9, 0];
+      kerb(P, co, inside, co.a + 0.15 * L, co.b - 0.15 * L);
+      kerb(P, co, outside, co.a + 0.3 * L, Math.min(co.b + 0.1 * L, co.b + 12));
+      if (this.theme !== 'garage') runoffStrip(P, co, outside, co.a + 0.3 * L, co.b + 0.2 * L);
+      const bb = this._bb;
+      this._bb = null;
+      if (bb[4] > 0) kerbSet.add([bb[0] - 20, bb[1] - 20, bb[2] + 20, bb[3] + 20], P, bb[4]);
     }
 
     const puddles = this._buildPuddles(half);
@@ -271,7 +306,7 @@ export class Renderer {
     const tunnels = this._buildTunnels(half);
     const bridges = this._buildBridges(half);
     const beaches = this._buildBeaches(half);
-    this.world = { tunnels, bridges, beaches, W, road, leftEdge, rightEdge, red, white, kerbOuter, kerbInner, runoff, puddles, lamps, garage, pad };
+    this.world = { tunnels, bridges, beaches, W, roadSet, kerbSet, puddles, lamps, garage, pad };
     this.buildMarks(st);
   }
 
@@ -287,6 +322,7 @@ export class Renderer {
     for (const br of t.bridges) {
       const a = br.i0;
       const b = br.i1;
+      this._bb = [1e9, 1e9, -1e9, -1e9, 0]; // 橋の外接矩形 (川を含む)。画面に入らないときは、橋の図形を丸ごと飛ばす
       const o = { water: new Path2D(), shadow: new Path2D(), deck: new Path2D(), seams: new Path2D(), girder: new Path2D(), cables: new Path2D(), clamps: new Path2D(), towers: new Path2D(), beams: new Path2D(), plates: new Path2D() };
       const WL = half + BRIDGE_WATER;
       strip(o.water, a, b, -WL, WL);
@@ -323,6 +359,10 @@ export class Renderer {
       o.mx = t.x[m];
       o.my = t.y[m];
       o.angle = (t.theta[m] * 180) / Math.PI;
+      const bb = this._bb;
+      this._bb = null;
+      o.bb = [bb[0] - 60, bb[1] - 60, bb[2] + 60, bb[3] + 60];
+      o.n = bb[4];
       out.push(o);
     }
     return out;
@@ -335,6 +375,7 @@ export class Renderer {
       const u = Math.min(1, Math.max(0, x));
       return u * u * (3 - 2 * u);
     };
+    const ch = Math.max(20, Math.round(CHUNK_MM / t.ds));
     return t.beaches.map((bc) => {
       const a = bc.i0;
       const b = bc.i1;
@@ -342,22 +383,21 @@ export class Renderer {
       const edge = (i) => Math.min(i - a, b - i) * t.ds;
       const f = (i) => sm(edge(i) / BEACH_TAPER * 0.25); // 砂・波打ち際は両端の近くまで幅を保つ
       const fSea = (i) => sm(edge(i) / BEACH_TAPER); // 海の広がりはゆるやかに
-      const o = { sand: new Path2D(), wetBand: new Path2D(), sea: new Path2D(), shallow: new Path2D(), a, b, sg, half, f };
-      const strip = (p, d0, d1) => {
-        for (let i = a; i <= b; i++) this._off(p, i, sg * d0(i), i === a);
-        for (let i = b; i >= a; i--) this._off(p, i, sg * d1(i), false);
-        p.closePath();
-      };
       const shore = (i) => half + (BEACH_SAND + BEACH_WET) * f(i);
-      strip(o.sand, () => half - 1, shore); // 濡れた砂の下も砂
-      strip(o.wetBand, (i) => half + BEACH_SAND * f(i), shore);
-      strip(o.sea, shore, (i) => shore(i) + BEACH_SEA * fSea(i));
-      strip(o.shallow, shore, (i) => shore(i) + 12 * f(i));
+      // 砂・濡れた砂・海・浅瀬: 周回に沿った約 400mm ごとの塊 (画面に入る塊だけを描く)
+      const set = this._chunkSet(this._chunkRanges(a, b, ch), ['sand', 'wetBand', 'sea', 'shallow'], 60, (p, ca, cb) => {
+        const strip = (path, d0, d1) => {
+          for (let i = ca; i <= cb; i++) this._off(path, i, sg * d0(i), i === ca);
+          for (let i = cb; i >= ca; i--) this._off(path, i, sg * d1(i), false);
+          path.closePath();
+        };
+        strip(p.sand, () => half - 1, shore); // 濡れた砂の下も砂
+        strip(p.wetBand, (i) => half + BEACH_SAND * f(i), shore);
+        strip(p.sea, shore, (i) => shore(i) + BEACH_SEA * fSea(i));
+        strip(p.shallow, shore, (i) => shore(i) + 12 * f(i));
+      });
       const m = (a + b) >> 1;
-      o.mx = t.x[m];
-      o.my = t.y[m];
-      o.angle = (t.theta[m] * 180) / Math.PI;
-      return o;
+      return { set, a, b, sg, half, f, mx: t.x[m], my: t.y[m], angle: (t.theta[m] * 180) / Math.PI };
     });
   }
 
@@ -412,37 +452,54 @@ export class Renderer {
     const sandPat = this._sandPattern(ctx);
     const seaPat = this._waterPattern(ctx);
     const tsec = performance.now() / 1000;
+    const [vx0, vy0, vx1, vy1] = this._view;
+    const t = this.track;
     for (const o of this.world.beaches) {
+      const v = o.set.visible(vx0, vy0, vx1, vy1, this.stats);
+      if (!v) continue; // 画面に入らない砂浜は、何も処理しない
       const { a, b, sg, half, f } = o;
       // 砂
       sandPat.setTransform(new DOMMatrix().scale(SAND_TILE_MM / this._sandSize));
       ctx.fillStyle = sandPat;
-      ctx.fill(o.sand);
+      ctx.fill(v.sand);
       // 海: 波は岸 (法線の向き) へ寄せる
       const swell = (tsec * 18) % WATER_TILE_MM;
       seaPat.setTransform(new DOMMatrix().translate(o.mx, o.my).rotate(o.angle).translate(0, -sg * swell).scale(WATER_TILE_MM / this._waterSize));
       ctx.fillStyle = seaPat;
-      ctx.fill(o.sea);
+      ctx.fill(v.sea);
       ctx.fillStyle = 'rgba(28,135,158,0.32)'; // 川より明るい青緑
-      ctx.fill(o.sea);
+      ctx.fill(v.sea);
       ctx.fillStyle = 'rgba(130,220,205,0.30)'; // 浅瀬
-      ctx.fill(o.shallow);
+      ctx.fill(v.shallow);
       // 濡れた砂 (固定の帯)
       ctx.fillStyle = 'rgba(96,78,48,0.42)';
-      ctx.fill(o.wetBand);
+      ctx.fill(v.wetBand);
       // 寄せては引く波: 泡の線の位置が時間と場所でゆれる
+      // 泡の線は、見える区間 (サンプル) だけ作る。画面から遠い所は計算しない
+      const px0 = vx0 - 100;
+      const py0 = vy0 - 100;
+      const px1 = vx1 + 100;
+      const py1 = vy1 + 100;
+      let lo = -1;
+      let hi = -1;
+      for (let i = a; i <= b; i += 2) {
+        if (t.x[i] < px0 || t.x[i] > px1 || t.y[i] < py0 || t.y[i] > py1) continue;
+        if (lo < 0) lo = i;
+        hi = i;
+      }
+      if (lo < 0) continue;
       const tide = new Path2D();
       const foam = new Path2D();
       const foam2 = new Path2D();
       const base = (i) => half + (BEACH_SAND + BEACH_WET) * f(i);
       const wob = (i, k) => f(i) * (k * (BEACH_WET * 0.9) * Math.sin(tsec * 0.9 + i * 0.06) + 1.4 * Math.sin(tsec * 1.7 + i * 0.17 + 1.3));
-      for (let i = a; i <= b; i += 2) this._off(tide, i, sg * (base(i) + wob(i, 1)), i === a);
-      for (let i = b; i >= a; i -= 2) this._off(tide, i, sg * (half + BEACH_SAND * f(i)), false);
+      for (let i = lo; i <= hi; i += 2) this._off(tide, i, sg * (base(i) + wob(i, 1)), i === lo);
+      for (let i = hi; i >= lo; i -= 2) this._off(tide, i, sg * (half + BEACH_SAND * f(i)), false);
       tide.closePath();
       ctx.fillStyle = 'rgba(70,56,34,0.3)'; // 引いた後の濡れ跡
       ctx.fill(tide);
-      for (let i = a; i <= b; i += 2) this._off(foam, i, sg * (base(i) + wob(i, 1)), i === a);
-      for (let i = a; i <= b; i += 2) this._off(foam2, i, sg * (base(i) + wob(i, 1) + 3.5 * f(i) + 1.2 * f(i) * Math.sin(i * 0.4)), i === a);
+      for (let i = lo; i <= hi; i += 2) this._off(foam, i, sg * (base(i) + wob(i, 1)), i === lo);
+      for (let i = lo; i <= hi; i += 2) this._off(foam2, i, sg * (base(i) + wob(i, 1) + 3.5 * f(i) + 1.2 * f(i) * Math.sin(i * 0.4)), i === lo);
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
       ctx.strokeStyle = 'rgba(235,248,248,0.55)';
@@ -517,6 +574,8 @@ export class Renderer {
     const pat = this._waterPattern(ctx);
     const flow = ((performance.now() / 1000) * 24) % WATER_TILE_MM; // 川の流れ (mm/s)
     for (const o of this.world.bridges) {
+      if (!overlaps(o.bb, ...this._view)) continue;
+      this.stats.vertices += o.n;
       const s = WATER_TILE_MM / this._waterSize;
       // 流れは橋の中央の位置で、橋と直交する向き (タイルの縦 = 路面の横方向)
       pat.setTransform(new DOMMatrix().translate(o.mx, o.my).rotate(o.angle).translate(0, flow).scale(s));
@@ -539,6 +598,7 @@ export class Renderer {
   // 吊り橋の見た目 (路面の上に重ねる)
   _drawBridges(ctx) {
     for (const o of this.world.bridges) {
+      if (!overlaps(o.bb, ...this._view)) continue;
       // 床板: 鋼の板を並べた路面 (青みのある灰色を薄く重ね、約 60mm ごとの継ぎ目。上端に光、下端に影)
       ctx.fillStyle = 'rgba(112,124,138,0.22)';
       ctx.fill(o.deck, 'nonzero');
@@ -606,45 +666,49 @@ export class Renderer {
       for (let i = b; i >= a; i--) this._off(p, i, d1, false);
       p.closePath();
     };
+    const ch = Math.max(20, Math.round(CHUNK_MM / t.ds));
     for (const tu of t.tunnels) {
       const a = tu.i0;
       const b = tu.i1;
-      const o = { wall: new Path2D(), roof: new Path2D(), shade: new Path2D(), edgeShade: new Path2D(), joints: new Path2D(), seams: new Path2D(), bars: new Path2D(), portals: new Path2D(), pts: [] };
       const w1 = half + TUNNEL_WALL;
       const w2 = w1 + TUNNEL_ROOF;
-      strip(o.shade, a, b, -half, half);
-      for (const side of [-1, 1]) {
-        strip(o.wall, a, b, side * half, side * w1);
-        strip(o.roof, a, b, side * w1, side * w2);
-        strip(o.edgeShade, a, b, side * (half - 12), side * half);
-      }
-      // 上の構造物の継ぎ目 (約 220mm ごと) と、天井の照明の列 (約 380mm ごと)
-      const jStep = Math.round(220 / t.ds);
-      for (let i = a + jStep; i < b; i += jStep) {
+      const jStep = Math.round(220 / t.ds); // 上の構造物の継ぎ目 (約 220mm ごと)
+      const sStep = Math.round(90 / t.ds); // 側壁のパネルの継ぎ目 (約 90mm ごと)
+      const bStep = Math.round(380 / t.ds); // 天井の照明の列 (約 380mm ごと)
+      const pl = Math.round(40 / t.ds); // 入口・出口の枠 (厚み 40mm)
+      // 周回に沿った約 400mm ごとの塊 (画面に入る塊だけを描く)。継ぎ目・照明は、トンネルの入口からの間隔で並べ、塊の左端 (含む) から右端 (含まない) だけ入れる
+      const names = ['shade', 'wall', 'roof', 'edgeShade', 'joints', 'seams', 'bars', 'portals'];
+      const chunks = this._chunkSet(this._chunkRanges(a, b, ch), names, 80, (p, ca, cb, k, last) => {
+        strip(p.shade, ca, cb, -half, half);
         for (const side of [-1, 1]) {
-          this._off(o.joints, i, side * w1, true);
-          this._off(o.joints, i, side * w2, false);
+          strip(p.wall, ca, cb, side * half, side * w1);
+          strip(p.roof, ca, cb, side * w1, side * w2);
+          strip(p.edgeShade, ca, cb, side * (half - 12), side * half);
         }
-      }
-      // 側壁のパネルの継ぎ目 (約 90mm ごと)
-      const sStep = Math.round(90 / t.ds);
-      for (let i = a + sStep; i < b; i += sStep) {
-        for (const side of [-1, 1]) {
-          this._off(o.seams, i, side * half, true);
-          this._off(o.seams, i, side * w1, false);
+        for (let i = a + jStep; i < b; i += jStep) {
+          if (i < ca || i >= cb) continue;
+          for (const side of [-1, 1]) {
+            this._off(p.joints, i, side * w1, true);
+            this._off(p.joints, i, side * w2, false);
+          }
         }
-      }
-      const bStep = Math.round(380 / t.ds);
-      for (let i = a + Math.round(bStep / 2); i < b - 10; i += bStep) {
-        this._off(o.bars, i, -half + 4, true);
-        this._off(o.bars, i, half - 4, false);
-      }
-      // 入口・出口の枠 (厚み 40mm)
-      const pl = Math.round(40 / t.ds);
-      strip(o.portals, a, a + pl, -w2, w2);
-      strip(o.portals, b - pl, b, -w2, w2);
+        for (let i = a + sStep; i < b; i += sStep) {
+          if (i < ca || i >= cb) continue;
+          for (const side of [-1, 1]) {
+            this._off(p.seams, i, side * half, true);
+            this._off(p.seams, i, side * w1, false);
+          }
+        }
+        for (let i = a + Math.round(bStep / 2); i < b - 10; i += bStep) {
+          if (i < ca || i >= cb) continue;
+          this._off(p.bars, i, -half + 4, true);
+          this._off(p.bars, i, half - 4, false);
+        }
+        if (k === 0) strip(p.portals, a, a + pl, -w2, w2);
+        if (last) strip(p.portals, b - pl, b, -w2, w2);
+      });
+      const o = { chunks, pts: [], reach: half + TUNNEL_WALL };
       for (let i = a; i <= b; i += Math.round(40 / t.ds)) o.pts.push(t.x[i], t.y[i]);
-      o.reach = half + TUNNEL_WALL;
       out.push(o);
     }
     return out;
@@ -665,7 +729,10 @@ export class Renderer {
 
   // トンネルの見た目 (路面の上に重ねる): 床の陰 → 上の構造物 (コンクリート) → 側壁 → 入口・出口の枠
   _drawTunnels(ctx, P) {
-    for (const tu of this.world.tunnels) {
+    const [vx0, vy0, vx1, vy1] = this._view;
+    for (const tu0 of this.world.tunnels) {
+      const tu = tu0.chunks.visible(vx0, vy0, vx1, vy1, this.stats);
+      if (!tu) continue; // 画面に入らないトンネルは、何も処理しない
       ctx.fillStyle = 'rgba(2,4,12,0.34)';
       ctx.fill(tu.shade);
       ctx.fillStyle = 'rgba(0,0,0,0.3)';
@@ -710,7 +777,10 @@ export class Renderer {
       [6, 0.12, '255,226,170'],
       [1.8, 0.8, '255,244,210'],
     ];
-    for (const tu of this.world.tunnels) {
+    const [vx0, vy0, vx1, vy1] = this._view;
+    for (const tu0 of this.world.tunnels) {
+      const tu = tu0.chunks.visible(vx0, vy0, vx1, vy1);
+      if (!tu) continue;
       for (const [w, a, c] of layers) {
         ctx.strokeStyle = `rgba(${c},${a})`;
         ctx.lineWidth = w;
@@ -936,8 +1006,9 @@ export class Renderer {
   // 水たまり: 路面に固定した楕円 (走行方向に細長い)。固定の種で作るので毎回同じ場所
   _buildPuddles(half) {
     const t = this.track;
-    const body = new Path2D();
-    const shine = new Path2D();
+    const set = new ChunkSet();
+    const per = Math.max(1, Math.round(CHUNK_MM / t.ds));
+    const chunks = new Map(); // 塊の番号 → { paths, bb, n }
     let a = 20260101;
     const rnd = () => {
       a = (a + 0x6d2b79f5) | 0;
@@ -953,45 +1024,93 @@ export class Renderer {
       const y = t.y[i] + this.ny[i] * d;
       const rx = 10 + rnd() * 26; // 走行方向
       const ry = 4 + rnd() * 9;
+      const k = Math.floor(i / per);
+      let c = chunks.get(k);
+      if (!c) {
+        c = { paths: { body: new Path2D(), shine: new Path2D() }, bb: [1e9, 1e9, -1e9, -1e9], n: 0 };
+        chunks.set(k, c);
+      }
+      const { body, shine } = c.paths;
       body.moveTo(x + rx * Math.cos(t.theta[i]), y + rx * Math.sin(t.theta[i]));
       body.ellipse(x, y, rx, ry, t.theta[i], 0, Math.PI * 2);
       shine.moveTo(x - rx * 0.2 + rx * 0.5, y);
       shine.ellipse(x - rx * 0.15 * Math.cos(t.theta[i]), y - rx * 0.15 * Math.sin(t.theta[i]) - ry * 0.25, rx * 0.5, ry * 0.3, t.theta[i], 0, Math.PI * 2);
+      c.bb[0] = Math.min(c.bb[0], x - rx - 4);
+      c.bb[1] = Math.min(c.bb[1], y - rx - 4);
+      c.bb[2] = Math.max(c.bb[2], x + rx + 4);
+      c.bb[3] = Math.max(c.bb[3], y + rx + 4);
+      c.n += 40;
     }
-    return { body, shine };
+    for (const c of chunks.values()) set.add(c.bb, c.paths, c.n);
+    return set;
   }
 
   // ラバーライン (走行ラインの黒ずみ)。設定が変わったときに作り直す
   buildMarks(st) {
     const rubber = simulateRubber(this.track, st);
-    const rub = new Path2D();
-    if (rubber.length >= 4) {
-      rub.moveTo(rubber[0], rubber[1]);
-      for (let i = 2; i < rubber.length; i += 2) rub.lineTo(rubber[i], rubber[i + 1]);
-      rub.closePath();
+    const set = new ChunkSet();
+    const PTS = 60; // 1 つの塊の点数 (約 900mm)
+    const n = rubber.length / 2;
+    for (let k = 0; k < n - 1; k += PTS) {
+      const e = Math.min(n - 1, k + PTS); // 境の点は前後の塊で共有する
+      const p = new Path2D();
+      const bb = [1e9, 1e9, -1e9, -1e9];
+      for (let i = k; i <= e; i++) {
+        const x = rubber[2 * i];
+        const y = rubber[2 * i + 1];
+        if (i === k) p.moveTo(x, y);
+        else p.lineTo(x, y);
+        bb[0] = Math.min(bb[0], x);
+        bb[1] = Math.min(bb[1], y);
+        bb[2] = Math.max(bb[2], x);
+        bb[3] = Math.max(bb[3], y);
+      }
+      if (e === n - 1 && n > 2) p.lineTo(rubber[0], rubber[1]); // 全体の閉じる線
+      set.add([bb[0] - 40, bb[1] - 40, bb[2] + 40, bb[3] + 40], { rubber: p }, e - k + 1);
     }
-    this.marks = { rubber: rub };
+    this.marks = { rubber: set };
   }
 
-  // 実際の走行から記録したタイヤ痕を、濃さの段階ごとの Path2D にする (痕が増減したときだけ)
-  _skidPaths() {
-    const sk = this.skids;
-    if (this._skidVersion === sk.version && this._skidPath) return this._skidPath;
-    const paths = [new Path2D(), new Path2D(), new Path2D()];
-    for (const c of sk.chunks) {
-      const p = paths[c.b];
-      p.moveTo(c.pts[0], c.pts[1]);
-      for (let i = 2; i < c.pts.length; i += 2) p.lineTo(c.pts[i], c.pts[i + 1]);
+  // 画面に入るタイヤ痕の塊だけを、濃さ (3 段階) ごとに 1 本の Path2D にまとめる。塊ごとの Path2D と外接矩形は、初めて使うときに作って覚える
+  _skidPaths(x0, y0, x1, y1) {
+    const out = [new Path2D(), new Path2D(), new Path2D()];
+    let n = 0;
+    for (const c of this.skids.chunks) {
+      let bb = c._bb;
+      if (!bb) {
+        bb = [1e9, 1e9, -1e9, -1e9];
+        for (let i = 0; i < c.pts.length; i += 2) {
+          bb[0] = Math.min(bb[0], c.pts[i]);
+          bb[1] = Math.min(bb[1], c.pts[i + 1]);
+          bb[2] = Math.max(bb[2], c.pts[i]);
+          bb[3] = Math.max(bb[3], c.pts[i + 1]);
+        }
+        bb[0] -= 6;
+        bb[1] -= 6;
+        bb[2] += 6;
+        bb[3] += 6;
+        c._bb = bb;
+      }
+      if (!overlaps(bb, x0, y0, x1, y1)) continue;
+      let p = c._p;
+      if (!p) {
+        p = new Path2D();
+        p.moveTo(c.pts[0], c.pts[1]);
+        for (let i = 2; i < c.pts.length; i += 2) p.lineTo(c.pts[i], c.pts[i + 1]);
+        c._p = p;
+      }
+      out[c.b].addPath(p);
+      n += c.pts.length >> 1;
     }
-    this._skidPath = paths;
-    this._skidVersion = sk.version;
-    return paths;
+    this.stats.vertices += n;
+    return out;
   }
 
   // ---- フレーム描画 ----
   render(cam, st, vehicle, overview = false) {
     if (!this.world) this.buildWorld(st);
     this._overview = overview;
+    this.stats = { vertices: 0 }; // 1 フレームで処理した、周回の図形の頂点の数 (画面に入る塊だけを数える)
     const blurOn = st.motionBlur > 0.01 && !overview;
     const ctx = blurOn ? this.sctx : this.ctx;
     this._drawWorld(ctx, cam, st);
@@ -1015,6 +1134,10 @@ export class Renderer {
     const r = viewRadiusMm(cam, this.cssW, this.cssH) * 1.04 + 20;
     const gx = cam.px - r;
     const gy = cam.py - r;
+    // 見える範囲 (世界座標 mm)。周回の図形は、この範囲に入る塊だけを処理する
+    this._view = [gx, gy, gx + 2 * r, gy + 2 * r];
+    const [vx0, vy0, vx1, vy1] = this._view;
+    const stats = this.stats;
 
     const garage = this.theme === 'garage';
     const pad = this.theme === 'pad';
@@ -1022,31 +1145,32 @@ export class Renderer {
     ctx.fillStyle = garage ? P.concreteDark : pad ? '#050506' : P.grass; // ドリフトトラックは、マットの外を切って真っ黒にする (マットの縁がはっきり見える)
     ctx.fillRect(gx, gy, 2 * r, 2 * r);
 
-    if (!garage && !pad) {
+    const kv = w.kerbSet.visible(vx0, vy0, vx1, vy1, stats); // 縁石・ランオフ (コーナーごとの塊)
+    if (!garage && !pad && kv) {
       // ランオフ (砂利)
       ctx.fillStyle = P.gravel;
-      ctx.fill(w.runoff);
+      ctx.fill(kv.runoff);
       ctx.strokeStyle = 'rgba(30,24,16,0.35)';
       ctx.lineWidth = 1.2;
-      ctx.stroke(w.runoff);
+      ctx.stroke(kv.runoff);
     }
     if (w.beaches.length) this._drawBeaches(ctx);
     if (w.bridges.length) this._drawBridgeWater(ctx);
 
     const wet = Math.min(1, Math.max(0, st.wet || 0));
     // 縁石 (赤白) + 汚れ + 立体感の線 (ドリフトトラックには無い)
-    if (!pad) {
-    ctx.fillStyle = garage ? '#e0b01c' : '#c4272c'; // 地下駐車場は黄黒のポールガード
-    ctx.fill(w.red);
-    ctx.fillStyle = garage ? '#25272c' : '#e9e6de';
-    ctx.fill(w.white);
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(0,0,0,0.38)';
-    ctx.lineWidth = 2.6;
-    ctx.stroke(w.kerbOuter);
-    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-    ctx.lineWidth = 1.1;
-    ctx.stroke(w.kerbInner);
+    if (!pad && kv) {
+      ctx.fillStyle = garage ? '#e0b01c' : '#c4272c'; // 地下駐車場は黄黒のポールガード
+      ctx.fill(kv.red);
+      ctx.fillStyle = garage ? '#25272c' : '#e9e6de';
+      ctx.fill(kv.white);
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(0,0,0,0.38)';
+      ctx.lineWidth = 2.6;
+      ctx.stroke(kv.kerbOuter);
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+      ctx.lineWidth = 1.1;
+      ctx.stroke(kv.kerbInner);
     }
 
     // 雨: 芝・砂利・縁石をまとめて少し暗く
@@ -1056,21 +1180,23 @@ export class Renderer {
     }
 
     // 路面
+    const rv = w.roadSet.visible(vx0, vy0, vx1, vy1, stats); // 路面と縁線 (約 400mm ごとの塊)
     ctx.fillStyle = garage ? P.concrete : P.asphalt;
     if (pad) this._drawPadFloor(ctx, w.pad, P);
-    else ctx.fill(w.road, 'evenodd');
+    else if (rv) ctx.fill(rv.road);
     if (garage) this._drawGarageFloor(ctx, w.garage);
     if (wet > 0.01) {
       // 濡れたアスファルトは暗く青みがかり、水たまりが光る
       ctx.fillStyle = `rgba(8,16,30,${(0.45 * wet).toFixed(3)})`;
-      ctx.fill(w.road, 'evenodd');
+      if (rv) ctx.fill(rv.road);
       const pu = Math.min(1, Math.max(0, (wet - 0.2) / 0.5));
-      if (pu > 0) {
+      const pv = pu > 0 ? w.puddles.visible(vx0, vy0, vx1, vy1, stats) : null;
+      if (pv) {
         ctx.globalAlpha = pu;
         ctx.fillStyle = 'rgba(70,92,120,0.38)';
-        ctx.fill(w.puddles.body);
+        ctx.fill(pv.body);
         ctx.fillStyle = 'rgba(210,225,245,0.26)';
-        ctx.fill(w.puddles.shine);
+        ctx.fill(pv.shine);
         ctx.globalAlpha = 1;
       }
     }
@@ -1079,20 +1205,23 @@ export class Renderer {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = 'rgba(0,0,0,0.055)';
-    ctx.lineWidth = Math.min(60, w.W * 0.6);
-    ctx.stroke(this.marks.rubber);
-    ctx.lineWidth = Math.min(26, w.W * 0.28);
-    ctx.stroke(this.marks.rubber);
-    if (wet > 0.01) {
-      // 濡れた走行ラインは、ゴムが水を弾いてうっすら光る
-      ctx.strokeStyle = `rgba(170,190,215,${(0.06 * wet).toFixed(3)})`;
-      ctx.lineWidth = Math.min(18, w.W * 0.18);
-      ctx.stroke(this.marks.rubber);
+    const mv = this.marks.rubber.visible(vx0, vy0, vx1, vy1, stats);
+    if (mv) {
+      ctx.lineWidth = Math.min(60, w.W * 0.6);
+      ctx.stroke(mv.rubber);
+      ctx.lineWidth = Math.min(26, w.W * 0.28);
+      ctx.stroke(mv.rubber);
+      if (wet > 0.01) {
+        // 濡れた走行ラインは、ゴムが水を弾いてうっすら光る
+        ctx.strokeStyle = `rgba(170,190,215,${(0.06 * wet).toFixed(3)})`;
+        ctx.lineWidth = Math.min(18, w.W * 0.18);
+        ctx.stroke(mv.rubber);
+      }
     }
     if (this.skids && !this._overview) {
       const f = 1 - 0.6 * wet; // 濡れた路面では痕が薄い
       const alphas = [0.09 * f, 0.15 * f, 0.24 * f];
-      const done = this._skidPaths();
+      const done = this._skidPaths(vx0, vy0, vx1, vy1);
       ctx.lineWidth = 4.5;
       for (let b = 0; b < 3; b++) {
         ctx.strokeStyle = `rgba(8,8,8,${alphas[b]})`;
@@ -1110,11 +1239,11 @@ export class Renderer {
 
     // 路面端の白線 (ドリフトトラックの白い破線は、路面と一緒に描く)
     ctx.lineCap = 'butt';
-    if (!pad) {
+    if (!pad && rv) {
       ctx.strokeStyle = 'rgba(232,232,226,0.88)';
       ctx.lineWidth = 3;
-      ctx.stroke(w.leftEdge);
-      ctx.stroke(w.rightEdge);
+      ctx.stroke(rv.left);
+      ctx.stroke(rv.right);
     }
 
     if (w.tunnels.length) this._drawTunnels(ctx, P);
