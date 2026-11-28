@@ -1,5 +1,7 @@
 // 天候の自動変化 (DOM 非依存)。晴れ → 小雨 → 土砂降り → 晴れ を、時間でゆるやかに切り替える。
 // 降り方 (rain) は段階の目標へなめらかに変わり、路面の濡れ具合 (wet) は、降り始めは速く、やんだあとはゆっくり乾く。
+import { mulberry32 } from './rng.js';
+
 
 // 段階: 雨の強さの範囲と、続く時間 (秒) の範囲。次の段階は確率で選ぶ (晴れ → 小雨 → 土砂降り → 晴れ が基本)
 const PHASES = {
@@ -10,16 +12,6 @@ const PHASES = {
 const FADE = [10, 18]; // 段階が切り替わるときの、雨の強さが変わる時間 (秒)
 const TAU_WET = 6; // 路面が濡れる時定数 (秒)
 const TAU_DRY = 22; // 乾く時定数 (秒)
-
-function mulberry32(seed) {
-  let a = seed | 0;
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 function smooth(t) {
   const x = Math.min(1, Math.max(0, t));

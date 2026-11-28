@@ -40,12 +40,32 @@ js/skids.js           タイヤ痕 (走行中に記録、3 周ぶん残す)
 js/marks.js           ラバーライン (走行ラインの黒ずみ) の事前計算
 js/smoke.js           タイヤスモーク (粒の発生と更新)
 js/textures.js        路面/芝/砂利/斑点のタイルをプログラム生成
-js/renderer.js        ワールド描画、モーションブラー、デバッグ車両
+js/renderer.js        ワールド描画の進行役 (描画の段階 `_stages` を順に塗る。診断 ?perf / ?off= もここだけ)
+js/render/geometry.js 走行ラインに沿った図形の道具 (点の間引き・塊への分割・外接矩形・コーナー検出)
+js/render/patterns.js 路面・芝・砂利・砂・水のパターン、光・煙のスプライト
+js/render/road.js     路面・縁線・縁石・ランオフ・水たまり・ラバーライン・タイヤ痕・街灯
+js/render/tunnel.js   トンネル     js/render/bridge.js 吊り橋      js/render/beach.js 砂浜と海
+js/render/pad.js      DDL M の床   js/render/garage.js 地下駐車場の床と柱
+js/render/markings.js スタートライン・ジャンプ台
+js/render/lighting.js 夜・夕方の光、雨       js/render/particles.js 煙・火花       js/render/debug.js 診断用の車の印
+js/padart.js          DDL M のペイント・ひび割れ・周囲 (ブラウザの canvas を使う)
+js/chunks.js          図形の塊 (ChunkSet): 画面に入る塊だけを 1 本の Path2D にまとめる
+js/quality.js         画質の自動調整 (ブラー → 解像度。DOM 非依存)
+js/rng.js             決まった乱数 (mulberry32。全モジュールで共有)
+scripts/regress/      描画の回帰確認 (デグレチェック)。変更前 (git の参照) と作業ツリーを画素で比べる
 js/ui.js              設定パネル、UI 非表示
 tests/*.test.mjs      ロジックのテスト
 ```
 
-`track` / `vehicle` / `camera` / `marks` / `settings` は DOM に依存しない純粋なモジュールにして、Node でテストする。
+`track` / `vehicle` / `camera` / `marks` / `settings` / `quality` / `rng` / `chunks` は DOM に依存しない純粋なモジュールにして、Node でテストする。描画 (`renderer.js` と `js/render/*`、`padart.js`) は canvas が要るので、`scripts/regress/` の画素比較で守る。
+
+### 描画の構成の決まり
+- 描画モジュール (`js/render/*`) は、`build…(r, …)` (設定が変わったときだけ、Path2D と塊を組み立てる) と `draw…(r, ctx, …)` (毎フレーム塗る) の関数の集まり。`r` は Renderer (track・法線・世界・パターン・スプライトを持つ)。モジュールどうしの依存は、geometry・patterns を土台にして一方向 (循環しない)
+- コースごとの違いは `renderer.js` の `THEMES` (地面・砂利・縁石・路面・床・縁線・スタートライン・ジャンプ台・柱) と、段階の `when` で表す。段階の中に `if (theme === …)` を散らさない
+- 新しい背景を足すには: `js/render/<名前>.js` に build / draw を書き、`buildWorld` で組み立てて、`_makeStages` に段階を 1 つ足す (診断で切りたければ `off` の名前を付ける)。`sw.js` の ASSETS にも足す
+
+### デグレチェック (描画を変えたとき)
+`python3 scripts/regress/build.py [--base REF]` が、変更前 (既定 HEAD) と作業ツリーを、23 通りの静的な場面 (コース・位置・天候・時間帯) と 10 通りの動的な場面 (煙・タイヤ痕・火花・仮想車両・軽量表示) で描いて比べるスクリプト (`.playwright-mcp/regress.js`) を作る。Playwright MCP の `browser_run_code_unsafe` に `filename` で渡して実行し、結果が大きくて保存されたファイルを `python3 scripts/regress/summarize.py <ファイル>` で読む (全画素の平均差 0.5 以下・大きな差 (24 超) の画素 0.5% 以下で OK。煙の粒の数が実行ごとに変わる場面 (`dyn_garage_smoke`) は平均差 0.4 程度の揺れが出る)。意図して見た目を変えたときは、差が出た場面が意図どおりかを確かめる。
 
 ## 5. 座標系と単位
 

@@ -2,16 +2,9 @@
 // - ペイント (青から緑のグラデーション、駐車枠、斜線の箱、旗模様、中央の円形の印) は、かすれた感じに焼き込んだ画像 (デカール) にして、1 回だけ作る
 // - マットの周囲 (左右の道路、四隅の芝)、ひび割れ、補修跡は Path2D (ベクター)
 // 描くのはブラウザ (document / Path2D が要る)。形の座標は定数なので、変えるときはこのファイルだけ直す。
+import { mulberry32 } from './rng.js';
 
-export function makeRng(seed) {
-  let a = seed | 0;
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let x = Math.imul(a ^ (a >>> 15), 1 | a);
-    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
-    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
-  };
-}
+export const makeRng = mulberry32; // 呼び出し側の名前を保つ (乱数の実装は js/rng.js の 1 本)
 
 // 一様 Catmull-Rom (閉じた曲線) を細かい折れ線にする
 function spline(pts, sub = 6) {

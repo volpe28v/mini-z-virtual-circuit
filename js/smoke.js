@@ -1,6 +1,7 @@
 // タイヤスモーク。ドリフト中に後輪の位置から煙の粒を出す (DOM 非依存)。
 // 粒はワールド座標に固定され、車が進むと路面の上に尾を引いて残る。リングバッファで固定長 (毎フレームの確保なし)。
 import { carGeometry } from './camera.js';
+import { mulberry32 } from './rng.js';
 
 export const MAX_PARTICLES = 450;
 export const MAX_SPARKS = 360; // 着地の火花の上限
@@ -9,16 +10,6 @@ const MAX_ALPHA = 0.85; // 1 粒の不透明度の上限 (重なりで濃くな�
 const DEG = 180 / Math.PI;
 const CARRY = 0.75; // 発生時に車の速度のうちどれだけを引き継ぐか
 const DRAG = 1.2; // 空気抵抗 (1/s)
-
-function mulberry32(seed) {
-  let a = seed | 0;
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 function smoothstep(a, b, x) {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));

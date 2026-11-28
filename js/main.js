@@ -1,4 +1,5 @@
 // エントリ: 設定の読み込み、描画ループ、リサイズ、可視性復帰、Wake Lock、Service Worker。
+import { Quality, isStable30 } from './quality.js';
 import { loadSettings, saveSettings, defaults, sanitize, fitPxPerMm } from './settings.js';
 import { Track } from './track.js';
 import { Vehicle } from './vehicle.js';
@@ -74,48 +75,16 @@ function applyBrightness() {
   canvas.style.filter = settings.brightness === 1 ? '' : `brightness(${settings.brightness})`;
 }
 
-// 解像度の自動調整: フレームレートが落ちたら描画解像度を段階的に下げる (保存して次回も使う)
-const AUTO_KEY = 'mzvc.autoScale.v1';
-const AUTO_MIN = 0.4;
-let autoScale = 1;
-try {
-  const v = Number(storage && storage.getItem(AUTO_KEY));
-  if (v >= AUTO_MIN && v <= 1) autoScale = v;
-} catch {
-  /* 読めなくても既定 (1) で続ける */
-}
-// 画質の自動調整: 重いときは、まずモーションブラー (全画面の複写) を切り、次に描画解像度を下げる (保存して次回も使う)。
-// 軽量表示 (地面・路面を単色にする) は、見た目が大きく変わるので、自動では入れない (設定の「軽量表示」で手動で選ぶ)
-const LITE_KEY = 'mzvc.lite.v1';
-let autoNoBlur = false;
-try {
-  const b = String((storage && storage.getItem(LITE_KEY)) || '0,0').split(',')[1];
-  autoNoBlur = b === '1';
-} catch {
-  /* 読めなくても既定で続ける */
-}
+// 画質の自動調整 (js/quality.js): 重いときは、まずモーションブラーを切り、次に描画解像度を下げる。保存して次回も使う
+const quality = new Quality(storage);
 renderer.lite = Number(settings.lite) || 0;
-renderer.noBlur = autoNoBlur;
-function saveLite() {
-  try {
-    if (storage) storage.setItem(LITE_KEY, `0,${autoNoBlur ? 1 : 0}`);
-  } catch {
-    /* 保存できなくても動作は続ける */
-  }
-}
-function saveAutoScale() {
-  try {
-    if (storage) storage.setItem(AUTO_KEY, String(autoScale));
-  } catch {
-    /* 保存できなくても動作は続ける */
-  }
-}
+renderer.noBlur = quality.noBlur;
 let autoHoldUntil = 0; // この時刻までは判定しない (起動直後・変更直後・復帰直後)
 
 function resize() {
   const w = window.innerWidth;
   const h = window.innerHeight;
-  const scale = settings.renderScale * (settings.autoRes ? autoScale : 1);
+  const scale = settings.renderScale * (settings.autoRes ? quality.scale : 1);
   renderer.resize(w, h, window.devicePixelRatio || 1, scale);
   autoHoldUntil = performance.now() + 2000;
 }
@@ -127,10 +96,9 @@ const ui = createUI(settings, {
     if (key === 'brightness') applyBrightness();
     if (key === 'renderScale' || key === 'autoRes') resize();
     if (key === 'lite') renderer.lite = Number(settings.lite) || 0;
-    if (key === 'motionBlur' && autoNoBlur) {
-      autoNoBlur = false; // ブラーの値を自分で変えたら、自動で切った状態を解く
+    if (key === 'motionBlur' && quality.noBlur) {
+      quality.releaseBlur(); // ブラーの値を自分で変えたら、自動で切った状態を解く
       renderer.noBlur = false;
-      saveLite();
     }
     if (key === 'playing') {
       if (settings.playing) acquireWakeLock();
@@ -142,12 +110,9 @@ const ui = createUI(settings, {
     const d = defaults();
     Object.assign(settings, d);
     if (track.course.id !== settings.course) applyCourse();
-    autoScale = 1;
-    saveAutoScale();
-    autoNoBlur = false;
+    quality.reset();
     renderer.lite = 0;
     renderer.noBlur = false;
-    saveLite();
     applyBrightness();
     resize();
     scheduleRebuild();
@@ -277,13 +242,13 @@ function frame(now) {
         .sort((a, b) => b[1] - a[1])
         .slice(0, 8)
         .map(([k, v]) => `${k.padEnd(8, '　')} ${v.toFixed(2)} ms`);
-      const sc = (settings.renderScale * (settings.autoRes ? autoScale : 1)).toFixed(2);
+      const sc = (settings.renderScale * (settings.autoRes ? quality.scale : 1)).toFixed(2);
       perfEl.textContent = [
         `${fpsNow.toFixed(1)} fps (間隔 ${(1000 / fpsNow).toFixed(1)} ms) · ${track.course.id}`,
         `JS: 更新 ${(perfUpd / n).toFixed(2)} + 描画 ${(perfRen / n).toFixed(2)} = ${((perfUpd + perfRen) / n).toFixed(2)} ms`,
         ...rows,
         `頂点 ${renderer.stats ? renderer.stats.vertices : '-'} · 煙 ${smoke.count} · 火花 ${smoke.sparkCount}`,
-        `DPR ${window.devicePixelRatio || 1} · 解像度 ×${sc} · ブラー ${autoNoBlur ? '自動オフ' : settings.motionBlur} · 軽量 ${settings.lite}${offSet.size ? ` · 切: ${[...offSet].join(',')}` : ''}`,
+        `DPR ${window.devicePixelRatio || 1} · 解像度 ×${sc} · ブラー ${quality.noBlur ? '自動オフ' : settings.motionBlur} · 軽量 ${settings.lite}${offSet.size ? ` · 切: ${[...offSet].join(',')}` : ''}`,
       ].join('\n');
       perfEl.hidden = false;
       for (const k of Object.keys(perfStages)) delete perfStages[k];
@@ -300,29 +265,18 @@ function frame(now) {
     fps = (frames * 1000) / (now - fpsAt);
     frames = 0;
     fpsAt = now;
-    // 30fps 付近で安定している (間隔のばらつきが小さい) ときは、画面の更新が 30Hz に制限された端末かもしれないので、これ以上は下げない
-    let stable30 = false;
-    if (frameDts.length >= 60) {
-      const a = [...frameDts].sort((x, y) => x - y);
-      const p10 = a[Math.floor(a.length * 0.1)];
-      const p90 = a[Math.floor(a.length * 0.9)];
-      stable30 = p10 > 29 && p10 < 38 && p90 / p10 < 1.25;
-    }
-    if (settings.autoRes && settings.playing && now > autoHoldUntil && fps < 50 && !stable30) {
-      if (settings.motionBlur > 0.01 && !autoNoBlur) {
-        autoNoBlur = true; // 1 段目: モーションブラー (全画面の複写) を切る
+    const act = quality.step({ fps, stable30: isStable30(frameDts), autoRes: settings.autoRes, playing: settings.playing, now, holdUntil: autoHoldUntil, motionBlur: settings.motionBlur });
+    if (act) {
+      if (act.kind === 'noBlur') {
         renderer.noBlur = true;
-        saveLite();
-        autoHoldUntil = now + 2500;
-      } else if (autoScale > AUTO_MIN) {
-        autoScale = Math.max(AUTO_MIN, Math.round(autoScale * 85) / 100);
-        saveAutoScale();
+        autoHoldUntil = now + act.holdMs;
+      } else {
         resize();
       }
     }
     const lap = Math.floor(vehicle.progress / track.length) + 1;
     ui.setStatus(
-      `${fps.toFixed(0)} fps · ${indoor ? '屋内' : `${settings.autoTime ? timeOfDay.label : '時間帯手動'} · ${settings.autoWeather ? weather.label : '天候手動'}`} (濡れ ${live.wet.toFixed(2)}) · 周回 ${lap} · 速度 ${vehicle.speed.toFixed(0)} mm/s · ドリフト ${((vehicle.driftAngle * 180) / Math.PI).toFixed(0)}° · ${fitPxPerMm(w, h).toFixed(2)} px/mm · 解像度 ×${(settings.renderScale * (settings.autoRes ? autoScale : 1)).toFixed(2)}${autoNoBlur ? ' · ブラー自動オフ' : ''}${Number(settings.lite) ? ` · 軽量 ${settings.lite}` : ''}`,
+      `${fps.toFixed(0)} fps · ${indoor ? '屋内' : `${settings.autoTime ? timeOfDay.label : '時間帯手動'} · ${settings.autoWeather ? weather.label : '天候手動'}`} (濡れ ${live.wet.toFixed(2)}) · 周回 ${lap} · 速度 ${vehicle.speed.toFixed(0)} mm/s · ドリフト ${((vehicle.driftAngle * 180) / Math.PI).toFixed(0)}° · ${fitPxPerMm(w, h).toFixed(2)} px/mm · 解像度 ×${(settings.renderScale * (settings.autoRes ? quality.scale : 1)).toFixed(2)}${quality.noBlur ? ' · ブラー自動オフ' : ''}${Number(settings.lite) ? ` · 軽量 ${settings.lite}` : ''}`,
     );
   }
 }
