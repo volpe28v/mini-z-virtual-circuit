@@ -195,7 +195,8 @@ export function buildPadArt(S, ppm = 1.6, marginMm = 0) {
   decals.push(
     decal(S, [826, 166, 1166, 418], ppm, 23, 0.014, (g, rnd) => {
       const shape = spline([[838, 222], [848, 203], [875, 190], [915, 181], [955, 177], [1000, 184], [1050, 214], [1100, 275], [1130, 330], [1148, 380], [1151, 404], [1136, 368], [1112, 332], [1075, 308], [1030, 293], [985, 287], [940, 285], [895, 281], [862, 276], [844, 258], [838, 240]], 5);
-      polyPath(g, rough(shape, 0.55, rnd, 2.5));
+      const outline = rough(shape, 0.55, rnd, 2.5);
+      polyPath(g, outline);
       const gr = g.createLinearGradient(838, 0, 1152, 0);
       gr.addColorStop(0, 'rgba(24,126,170,0.92)');
       gr.addColorStop(0.35, 'rgba(28,134,160,0.88)');
@@ -204,16 +205,31 @@ export function buildPadArt(S, ppm = 1.6, marginMm = 0) {
       gr.addColorStop(1, 'rgba(60,156,60,0.35)');
       g.fillStyle = gr;
       g.fill();
-      // 旗模様の白い四角 (縁に沿って、少しずつ傾く)
+      // 旗模様の白い四角 (縁に沿って、少しずつ傾く)。写真では青い面の内側に収まり、かすれた色なので、
+      // 中心を内側へ寄せ、青い面で切り抜き (はみ出さない)、白は薄め + 青い粒でかすれさせる
+      g.save();
+      polyPath(g, outline);
+      g.clip();
       for (const [x, y, s, a] of [[853, 200, 17, -0.35], [900, 191, 18, 0.05], [938, 187, 17, 0.02], [980, 187, 19, 0], [850, 228, 20, 0.1], [862, 259, 18, 0.4], [896, 271, 18, 0.1], [944, 274, 17, 0.1]]) {
+        const dx = 940 - x;
+        const dy = 235 - y;
+        const dl = Math.hypot(dx, dy);
         g.save();
-        g.translate(x, y);
+        g.translate(x + (dx / dl) * 6, y + (dy / dl) * 6); // 中心 (940, 235) の向きへ 6 寄せる
         g.rotate(a);
         polyPath(g, rough([[-s / 2, -s / 2], [s / 2, -s / 2], [s / 2, s / 2], [-s / 2, s / 2]], 0.7, rnd, 2));
-        g.fillStyle = 'rgba(232,232,226,0.84)';
+        g.fillStyle = 'rgba(214,217,212,0.62)';
         g.fill();
+        g.clip();
+        for (let n = 0; n < 34; n++) {
+          // かすれ: 下の青と、路面の黒い粒がところどころ見える
+          g.fillStyle = n % 3 ? `rgba(30,128,162,${(0.18 + rnd() * 0.3).toFixed(2)})` : `rgba(20,24,28,${(0.25 + rnd() * 0.3).toFixed(2)})`;
+          const r = 0.7 + rnd() * 1.6;
+          g.fillRect((rnd() - 0.5) * s, (rnd() - 0.5) * s, r, r);
+        }
         g.restore();
       }
+      g.restore();
     }),
   );
 
