@@ -81,7 +81,7 @@ test('カメラ: 行列 (dpr 倍) と worldToScreen が一致、視野半径が�
 
 test('カメラ: ドリフト中は路面が車体に対して斜めに流れる', () => {
   const track = new Track();
-  const st = defaults();
+  const st = { ...defaults(), vibration: 0 };
   const v = new Vehicle(track);
   let found = false;
   for (let i = 0; i < 60 * 40 && !found; i++) {

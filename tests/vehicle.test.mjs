@@ -5,7 +5,7 @@ import { Vehicle } from '../js/vehicle.js';
 import { defaults } from '../js/settings.js';
 
 const track = new Track();
-const st = defaults();
+const st = { ...defaults(), vibration: 0 };
 const DEG = 180 / Math.PI;
 
 function run(laps, settings = st, fps = 60) {
@@ -143,7 +143,7 @@ test('速度設定を変えても走行できる (最小/最大)', () => {
 });
 
 test('フェイント: コーナー手前でコーナーと逆へ車体を振ってから、切り込む', () => {
-  const s = { ...defaults(), feint: 1 };
+  const s = { ...defaults(), vibration: 0, feint: 1 };
   const v = new Vehicle(track);
   v.reset(0);
   const dt = 1 / 120;
@@ -169,7 +169,7 @@ test('フェイント: コーナー手前でコーナーと逆へ車体を振っ
 });
 
 test('フェイント 0 なら従来どおり (逆向きに振らない)', () => {
-  const s = { ...defaults(), feint: 0 };
+  const s = { ...defaults(), vibration: 0, feint: 0 };
   const v = new Vehicle(track);
   v.reset(0);
   let wrong = 0;
@@ -181,7 +181,7 @@ test('フェイント 0 なら従来どおり (逆向きに振らない)', () =>
 });
 
 test('フェイントでも角度の上限と滑らかさを守る', () => {
-  const s = { ...defaults(), feint: 2 };
+  const s = { ...defaults(), vibration: 0, feint: 2 };
   const v = new Vehicle(track);
   v.reset(0);
   let maxAbs = 0;
@@ -200,7 +200,7 @@ test('フェイントでも角度の上限と滑らかさを守る', () => {
 test('引きずり: コーナーを抜けた直線でも角度がしばらく残り、ゆっくり戻る', () => {
   // コーナー出口から 250mm 走った時点の、同じ向きの角度の平均 (全コーナー)
   const exitAngle = (carry) => {
-    const s = { ...defaults(), carry, feint: 0 };
+    const s = { ...defaults(), vibration: 0, carry, feint: 0 };
     const v = new Vehicle(track);
     v.reset(0);
     let peak = 0;
@@ -225,7 +225,7 @@ test('引きずり: コーナーを抜けた直線でも角度がしばらく残
 });
 
 test('引きずり: 逆向きの次のコーナーにはすぐ切り替わり、角度の上限も守る', () => {
-  const s = { ...defaults(), carry: 2, feint: 1 };
+  const s = { ...defaults(), vibration: 0, carry: 2, feint: 1 };
   const v = new Vehicle(track);
   v.reset(0);
   let maxAbs = 0;
@@ -243,7 +243,7 @@ test('引きずり: 逆向きの次のコーナーにはすぐ切り替わり、
 
 test('ライン取りのふらつき: 左右に動き、周ごとに違い、道幅からはみ出さない。0 なら従来どおり', () => {
   const measure = (wander, lap) => {
-    const s = { ...defaults(), wander };
+    const s = { ...defaults(), vibration: 0, wander };
     const v = new Vehicle(track);
     v.reset(0);
     let sum = 0;
@@ -279,7 +279,7 @@ test('ライン取りのふらつき: 左右に動き、周ごとに違い、道
 
 test('ウェット路面: グリップが低く、角度が深く長く滑る。0 ならドライと同じ。上限は守る', () => {
   const peakAndExit = (wet) => {
-    const s = { ...defaults(), wet, wander: 0, feint: 0 };
+    const s = { ...defaults(), vibration: 0, wet, wander: 0, feint: 0 };
     const v = new Vehicle(track);
     v.reset(0);
     let peak = 0;

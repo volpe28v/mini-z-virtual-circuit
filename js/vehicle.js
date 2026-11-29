@@ -9,6 +9,9 @@ const K_HIGH = 1 / 250; // これより急なコーナーでは最大角
 const CARRY_TAU = 0.45; // 引きずりでグリップが戻る時間定数 (秒。設定 1 のとき)
 const FEINT_LOOK_S = 0.8; // フェイントのためにコーナーを先読みする時間
 const JUMP_TIME = 0.7; // 滞空時間 (秒)
+const VIB_DEG = 0.8; // ドリフト中の細かい振動の振れ幅 (車体の向きの ±°。設定 1 のとき)
+const VIB_HZ = [6.3, 9.8, 15.1]; // 振動の周波数 (Hz)。ジャイロの修正舵に近い、数 Hz〜十数 Hz
+const VIB_W = [1, 0.62, 0.34]; // それぞれの重み
 const FEINT_ANGLE = 0.7; // フェイントの振り出し角 (最大ドリフト角に対する比。設定 1 のとき)
 
 function smoothstep(a, b, x) {
@@ -73,6 +76,8 @@ export class Vehicle {
     this.speed = 0;
     this.driftAngle = 0;
     this.driftRate = 0;
+    this.wobble = 0; // ドリフト中の細かい振動 (車体の向きへ足す角度 rad)
+    this._t = 0; // 振動の位相用の経過時間 (秒)
     this.offset = 0;
     this.offsetRate = 0;
     this.velocity = { x: 0, y: 0 };
@@ -109,7 +114,7 @@ export class Vehicle {
     this.travelDirection = Math.atan2(this.velocity.y, this.velocity.x);
     // 停止中は速度ベクトルが 0 になるので接線方向を使う
     if (along === 0 && this.offsetRate === 0) this.travelDirection = c.theta;
-    this.heading = this.travelDirection + this.driftAngle;
+    this.heading = this.travelDirection + this.driftAngle + this.wobble;
   }
 
   _step(dt, st) {
@@ -188,6 +193,8 @@ export class Vehicle {
     const lim = maxD * 1.12 * Math.max(this.driftScale, 1) * (1 + 0.15 * wet);
     this.driftAngle = Math.min(lim, Math.max(-lim, this.driftAngle));
 
+    this._vibrate(dt, st, maxD, grip);
+
     // 横オフセット: ドリフト中にコーナーの外側へ膨らむ
     // ライン取りのふらつき: 道幅の中で左右にゆるやかに動く。コーナーの中では控えめ (ドリフトの外への膨らみが主役)
     const wander = Math.min(2, Math.max(0, st.wander ?? 0));
@@ -209,6 +216,22 @@ export class Vehicle {
     this.progress += this.speed * dt;
     this._jump(before, dt, st, kLook);
     this._compose();
+  }
+
+  // ドリフト中の細かい振動: 実車は、滑っている間、修正舵 (カウンターステア) で車体が細かく振れる。
+  // 滑っている度合い (ドリフト角 / 最大角) と速さに比例して、数 Hz〜十数 Hz の振れを重ねる。空中は接地していないので止まる
+  _vibrate(dt, st, maxD, grip) {
+    this._t += dt;
+    const vib = Math.min(4, Math.max(0, st.vibration ?? 0));
+    const slide = Math.min(1, Math.abs(this.driftAngle) / Math.max(1e-6, maxD * 0.5));
+    const run = Math.min(1, this.speed / 250);
+    const t = this._t;
+    // 振れ幅も、ゆっくり (0.4〜1 Hz) ばらつかせて、規則的な揺れに見えないようにする
+    const mod = 0.75 + 0.25 * Math.sin(2 * Math.PI * 0.37 * t + 1.3) * Math.sin(2 * Math.PI * 0.91 * t);
+    let w = 0;
+    for (let i = 0; i < VIB_HZ.length; i++) w += VIB_W[i] * Math.sin(2 * Math.PI * VIB_HZ[i] * t + i * 2.1);
+    const target = grip ? vib * slide * run * mod * VIB_DEG * DEG * (w / 1.96) : 0;
+    this.wobble += (target - this.wobble) * (1 - Math.exp(-dt / 0.015)); // 急に立ち上がらない
   }
 
   // ジャンプ台の踏み切りを通ったら飛び、一定時間で着地する。着地では車体がわずかに振られる
