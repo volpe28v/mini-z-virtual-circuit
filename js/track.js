@@ -122,6 +122,7 @@ const DDLABO_LINES = [
   { side: 1, d: 90, from: [1250, 590], to: [1090, 712] }, // 中央: 右の輪の右下の内側
   { side: -1, d: 90, from: [1085, 530], to: [1035, 385] }, // 中央: ロゴの周りの右側
 ];
+const SMOOTH_ITER = 200; // S 字の平均の回数 (多いほど滑らか。形がやや縮む)
 const DDLABO_POINTS = (() => {
   const pts = [];
   const L = { cx: 375, cy: 445, rx: 252, rxL: 330, ry: 305 }; // 左の輪 (楕円。底 y=750、頂上 y=140、右半分 (rx) は左半分より 78px (車幅 2 つ分) 狭い)
@@ -146,18 +147,42 @@ const DDLABO_POINTS = (() => {
       pts.push([h00 * p0[0] + h10 * m * t0[0] + h01 * p1[0] + h11 * m * t1[0], h00 * p0[1] + h10 * m * t0[1] + h01 * p1[1] + h11 * m * t1[1]]);
     }
   };
+  // 区間 (iA..iB) の点を、両端に向けて効きを弱めながら平均して、曲率を連続にする (両端は動かさない)。
+  // 弧とつなぎ目の継ぎ目で曲率が飛ぶ所が、なだらかな 1 本の S 字になる
+  const smoothS = (iA, iB) => {
+    const ramp = 24; // 両端から、この点数かけて効きを 0 から 1 にする
+    const w = (i) => {
+      const e = Math.min(i - iA, iB - 1 - i) / ramp;
+      const u = Math.max(0, Math.min(1, e));
+      return u * u * (3 - 2 * u);
+    };
+    for (let it = 0; it < SMOOTH_ITER; it++) {
+      const q = pts.map((p) => p.slice());
+      for (let i = iA + 1; i < iB - 1; i++) {
+        const k = 0.5 * w(i);
+        q[i][0] = pts[i][0] + k * ((pts[i - 1][0] + pts[i + 1][0]) / 2 - pts[i][0]);
+        q[i][1] = pts[i][1] + k * ((pts[i - 1][1] + pts[i + 1][1]) / 2 - pts[i][1]);
+      }
+      for (let i = iA + 1; i < iB - 1; i++) pts[i] = q[i];
+    }
+  };
   // 下辺のストレート (左向き): 右の輪の底 → 左の輪の底
   for (let x = 900; x > 450; x -= 100) pts.push([x, 750]);
   const aEnd = 306;
-  arcPts(L, 90, aEnd); // 左の輪: 底 → 左辺 → 上 → 右上 (南南東向きで終わる)
+  arcPts(L, 90, 180); // 左の輪: 底 → 左辺
+  const iA = pts.length; // ここから、ロゴの周りの底までを、1 つの大きな S 字として滑らかにする
+  arcPts(L, 180, aEnd, 4); // 左の輪: 左辺 → 上 → 右上 (南南東向きで終わる。細かい点で刻む)
   const aL = (aEnd * Math.PI) / 180;
   const pL = pts[pts.length - 1];
   const tl = [-L.rx * Math.sin(aL), L.ry * Math.cos(aL)];
   const tn = Math.hypot(tl[0], tl[1]);
   const tL = [tl[0] / tn, tl[1] / tn];
   const pG = [G.cx - G.rxL, G.cy]; // ロゴの輪の左端 (南向き)
-  hermite(pL, tL, pG, [0, 1], 260, 10); // S 字 (右へ曲がってから左、またロゴの輪へ)
-  arcPts(G, 180, -90, 15); // ロゴの周り: 左 → 底 → 右 → 頂上 (左回り 270°)
+  hermite(pL, tL, pG, [0, 1], 260, 36); // S 字 (右へ曲がってから左、またロゴの輪へ)
+  arcPts(G, 180, 90, 4); // ロゴの周り: 左 → 底
+  const iB = pts.length;
+  arcPts(G, 90, -90, 15);
+  smoothS(iA, iB); // ロゴの周り: 左 → 底 → 右 → 頂上 (左回り 270°)
   arcPts(B, 90, 270, 15); // 青いエリアの周り: 底 (=ロゴの頂上) → 左 → 頂上 (右回り 180°)
   arcPts(R, 270, 450); // 右の大きな輪: 頂上 → 右辺 → 底 (西向き)
   pts.pop();
