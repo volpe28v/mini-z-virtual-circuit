@@ -12,6 +12,7 @@ const JUMP_TIME = 0.7; // 滞空時間 (秒)
 const VIB_DEG = 0.8; // ドリフト中の細かい振動の振れ幅 (車体の向きの ±°。設定 1 のとき)
 const VIB_HZ = [2.4, 3.9, 6.1]; // 振動の周波数 (Hz)。60fps で 10 フレーム以上かけて 1 往復するので、処理落ちに見えず、柔らかく揺れる
 const VIB_W = [1, 0.62, 0.34]; // それぞれの重み
+const YAW_TAU = 0.1; // 車体の回りやすさ (秒): 向きを変える力が立ち上がるまでの遅れ。小さいと反応が機敏、大きいともっさり
 const FEINT_ANGLE = 0.7; // フェイントの振り出し角 (最大ドリフト角に対する比。設定 1 のとき)
 
 function smoothstep(a, b, x) {
@@ -76,6 +77,7 @@ export class Vehicle {
     this.speed = 0;
     this.driftAngle = 0;
     this.driftRate = 0;
+    this._yawAcc = 0; // 向きを変える力 (慣性で遅れて立ち上がる)
     this.wobble = 0; // ドリフト中の細かい振動 (車体の向きへ足す角度 rad)
     this._t = 0; // 振動の位相用の経過時間 (秒)
     this.offset = 0;
@@ -183,12 +185,18 @@ export class Vehicle {
     const zeta = lerp(0.85, 0.5, sN);
     // 空中はタイヤが路面に触れないので、グリップが効かない (角度をそのまま保つ)
     const grip = this._airT >= 0 ? 0 : 1;
-    const acc = grip * (omega * omega * (target - this.driftAngle) - 2 * zeta * omega * this.driftRate);
-    this.driftRate += acc * dt;
-    if (grip === 0) this.driftRate *= Math.exp(-dt / 0.12); // 空中は角度をほぼそのまま保つ
-    // 角速度の上限 (強度に応じて 50〜150°/s)。急な角度変化を避ける
-    const rateLim = (100 * (0.5 + 0.5 * Math.min(2, strength)) * DEG);
-    this.driftRate = Math.min(rateLim, Math.max(-rateLim, this.driftRate));
+    // 向きを変える力 (ばねの力) は、慣性 (YAW_TAU) で遅れて立ち上がる: 回り始めはゆっくりで、勢いがついて加速し、
+    // 目標に近づくと減速する。空中は力が働かない
+    const cmd = grip * (omega * omega * (target - this.driftAngle) - 2 * zeta * omega * this.driftRate);
+    this._yawAcc += (cmd - this._yawAcc) * (1 - Math.exp(-dt / YAW_TAU));
+    this.driftRate += this._yawAcc * dt;
+    if (grip === 0) {
+      this.driftRate *= Math.exp(-dt / 0.12); // 空中は角度をほぼそのまま保つ
+      this._yawAcc = 0;
+    }
+    // 角速度の上限 (強度に応じて 50〜150°/s の 2.5 倍まで滑らかに頭打ち)。一定の速さで回る区間を作らず、急な角度変化だけを抑える
+    const rateLim = 100 * (0.5 + 0.5 * Math.min(2, strength)) * DEG * 2.5;
+    this.driftRate = rateLim * Math.tanh(this.driftRate / rateLim);
     this.driftAngle += this.driftRate * dt;
     const lim = maxD * 1.12 * Math.max(this.driftScale, 1) * (1 + 0.15 * wet);
     this.driftAngle = Math.min(lim, Math.max(-lim, this.driftAngle));

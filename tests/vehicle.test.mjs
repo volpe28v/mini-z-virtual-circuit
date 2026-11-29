@@ -59,7 +59,7 @@ test('ドリフト角は最大角を超えず、変化も滑らか', () => {
   }
   assert.ok(maxAbs <= st.maxDrift * 1.12 + 0.01, `maxAbs=${maxAbs}`);
   assert.ok(maxAbs > st.maxDrift * 0.6, `ヘアピンで十分に深くドリフトする: ${maxAbs}`);
-  assert.ok(maxStep < 1.8, `1 フレームの変化 ${maxStep}°`);
+  assert.ok(maxStep < 2.3, `1 フレームの変化 ${maxStep}°`);
 });
 
 test('車体は旋回方向の内側を向く (角度の符号 = 曲率の符号)', () => {
@@ -305,4 +305,30 @@ test('ウェット路面: グリップが低く、角度が深く長く滑る。
   assert.ok(wet.exit > dry.exit, '出口でも長く滑る');
   assert.ok(wet.peak <= defaults().maxDrift * 1.12 * 1.1 * 1.15 + 0.01);
   assert.equal(peakAndExit(0).peak, dry.peak);
+});
+
+test('車体の向きが変わり始めは遅く、勢いがついて加速する (慣性。一定の速さで回らない)', () => {
+  // 急なコーナーに入った直後のステップ応答: 曲率を一定の急カーブにして、角度が 0 から最大角へ向かう様子を見る
+  const tr = Object.create(track);
+  tr.kappaAt = () => 1 / 150;
+  const v = new Vehicle(tr);
+  const s = { ...defaults(), vibration: 0, feint: 0, carry: 0, wander: 0 };
+  v.update(0.4, { ...s, driftStrength: 0, maxDrift: 0 }); // 走り出し (ドリフト無し) で速度を乗せる
+  v.driftAngle = 0;
+  v.driftRate = 0;
+  v._yawAcc = 0;
+  const rate = [];
+  for (let i = 0; i < 90; i++) {
+    v.update(1 / 120, s);
+    rate.push(v.driftRate * DEG);
+  }
+  assert.ok(rate[5] < 30, `0.05 秒後の角速度 ${rate[5]}°/s (すぐに最高速で回り始めない)`);
+  const peak = Math.max(...rate);
+  assert.ok(peak > 60, `勢いがつく (最大 ${peak}°/s)`);
+  const peakAt = rate.indexOf(peak) / 120;
+  assert.ok(rate[20] > rate[5] * 2, `加速していく ${rate[5]} → ${rate[20]}`);
+  assert.ok(peakAt > 0.1 && peakAt < 0.4, `最高速は回り始めてから少し後 (${peakAt} 秒)`); // その後、目標に近づいて減速する
+  // 最大の 97% 以上で回り続ける時間が 0.1 秒未満 (一定の速さの区間がない)
+  const flat = rate.filter((r) => r > peak * 0.97).length / 120;
+  assert.ok(flat < 0.1, `最高速に張り付く時間 ${flat} 秒`);
 });
