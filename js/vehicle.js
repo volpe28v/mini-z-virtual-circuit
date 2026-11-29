@@ -10,7 +10,7 @@ const CARRY_TAU = 0.45; // 引きずりでグリップが戻る時間定数 (秒
 const FEINT_LOOK_S = 0.8; // フェイントのためにコーナーを先読みする時間
 const JUMP_TIME = 0.7; // 滞空時間 (秒)
 const VIB_DEG = 0.8; // ドリフト中の細かい振動の振れ幅 (車体の向きの ±°。設定 1 のとき)
-const VIB_HZ = [6.3, 9.8, 15.1]; // 振動の周波数 (Hz)。ジャイロの修正舵に近い、数 Hz〜十数 Hz
+const VIB_HZ = [2.4, 3.9, 6.1]; // 振動の周波数 (Hz)。60fps で 10 フレーム以上かけて 1 往復するので、処理落ちに見えず、柔らかく揺れる
 const VIB_W = [1, 0.62, 0.34]; // それぞれの重み
 const FEINT_ANGLE = 0.7; // フェイントの振り出し角 (最大ドリフト角に対する比。設定 1 のとき)
 
@@ -231,7 +231,7 @@ export class Vehicle {
     let w = 0;
     for (let i = 0; i < VIB_HZ.length; i++) w += VIB_W[i] * Math.sin(2 * Math.PI * VIB_HZ[i] * t + i * 2.1);
     const target = grip ? vib * slide * run * mod * VIB_DEG * DEG * (w / 1.96) : 0;
-    this.wobble += (target - this.wobble) * (1 - Math.exp(-dt / 0.015)); // 急に立ち上がらない
+    this.wobble += (target - this.wobble) * (1 - Math.exp(-dt / 0.03)); // 急に立ち上がらない
   }
 
   // ジャンプ台の踏み切りを通ったら飛び、一定時間で着地する。着地では車体がわずかに振られる

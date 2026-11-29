@@ -32,12 +32,12 @@ test('振動: ドリフト中だけ細かく振れ、振れ幅は 設定 × 約 
   const { drifting, other } = collect(1);
   const peak = Math.max(...drifting.map(Math.abs));
   assert.ok(peak > 0.3 && peak <= 0.85, `ドリフト中の最大の振れ ${peak}`);
-  const otherPeak = Math.max(...other.map(Math.abs));
-  assert.ok(otherPeak < peak, `ドリフトしていない所 ${otherPeak} は、ドリフト中 ${peak} より小さい`);
-  // 向きが何度も入れ替わる (細かい振動): 1 秒あたり 5 回以上、正負が変わる
+  const mean = (xs) => xs.reduce((t, x) => t + Math.abs(x), 0) / xs.length;
+  assert.ok(mean(other) < mean(drifting) * 0.7, `ドリフトしていない所の平均 ${mean(other)} は、ドリフト中 ${mean(drifting)} より小さい`);
+  // 向きが何度も入れ替わる (細かい振動): 1 秒あたり 3 回以上 (ゆっくりすぎない)、10 回以下 (処理落ちに見えるほど細かくない) 正負が変わる
   let flips = 0;
   for (let i = 1; i < drifting.length; i++) if (drifting[i] * drifting[i - 1] < 0) flips++;
-  assert.ok(flips / (drifting.length / 60) > 5, `1 秒あたりの入れ替わり ${flips / (drifting.length / 60)}`);
+  assert.ok(flips / (drifting.length / 60) > 3 && flips / (drifting.length / 60) < 10, `1 秒あたりの入れ替わり ${flips / (drifting.length / 60)}`);
 });
 
 test('振動: 設定に比例し、停止中・空中 (ジャンプ) では出ない', () => {
