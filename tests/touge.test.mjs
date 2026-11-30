@@ -4,6 +4,7 @@ import { Track, wrapAngle } from '../js/track.js';
 import { Vehicle } from '../js/vehicle.js';
 import { defaults, sanitize } from '../js/settings.js';
 import { SmokeSystem } from '../js/smoke.js';
+import { MangaFx } from '../js/manga-fx.js';
 
 const DEG = 180 / Math.PI;
 const touge = new Track('touge');
@@ -153,4 +154,88 @@ test('溝落とし: 入っている間は火花が出て、煙の設定が 0 で
   assert.equal(s.sparkCount, 0);
   for (let i = 0; i < 12; i++) s.update(1 / 120, v, st);
   assert.ok(s.sparkCount > 5, `${s.sparkCount}`);
+});
+
+// 演出の入力を手で作る
+const car = (patch = {}) => ({ position: { x: 0, y: 0 }, velocity: { x: 300, y: 0 }, heading: 0, driftAngle: 0, speed: 300, inGutter: false, gutterSide: 1, gutterKey: -1, ...patch });
+const run = (fx, sec, veh, st = defaults()) => {
+  for (let t = 0; t < sec - 1e-9; t += 1 / 60) fx.update(1 / 60, veh, st);
+};
+const kinds = (fx) => fx.words.map((w) => w.kind);
+
+test('演出: 深いドリフトが 0.3 秒続くと叫び声、1.5 秒は次を出さない', () => {
+  const fx = new MangaFx();
+  const deep = car({ driftAngle: 30 / DEG });
+  run(fx, 0.25, deep);
+  assert.equal(fx.words.length, 0);
+  run(fx, 0.15, deep);
+  assert.deepEqual(kinds(fx), ['scream']);
+  run(fx, 1.0, deep);
+  assert.equal(fx.words.length, 1);
+});
+
+test('演出: 溝は区間ごとに 1 回だけ。出たり入ったりしても増えない', () => {
+  const fx = new MangaFx();
+  for (let i = 0; i < 10; i++) run(fx, 1 / 60, car({ inGutter: i % 2 === 0, gutterKey: 3 }));
+  assert.deepEqual(kinds(fx), ['clunk']);
+  assert.ok(fx.focus > 0 && fx.panel);
+});
+
+test('演出: ヘアピンが続いてもコマは 8 秒に 1 回。擬音は最大 3 個', () => {
+  const fx = new MangaFx();
+  let panels = 0;
+  let prev = null;
+  for (let k = 0; k < 5; k++) {
+    const veh = car({ inGutter: true, gutterKey: k });
+    for (let i = 0; i < 90; i++) {
+      fx.update(1 / 60, veh, defaults());
+      if (fx.panel && fx.panel !== prev) {
+        panels++;
+        prev = fx.panel;
+      }
+    }
+  }
+  assert.equal(panels, 1);
+  for (let k = 10; k < 20; k++) fx.update(1 / 60, car({ inGutter: true, gutterKey: k }), defaults());
+  assert.equal(fx.words.length, 3);
+});
+
+test('演出: まっすぐ速いときはスピード線。集中線の間と曲がっている間は消える', () => {
+  const fx = new MangaFx();
+  const fast = car({ speed: 600 });
+  run(fx, 0.3, fast);
+  assert.equal(fx.speed, 1);
+  run(fx, 0.3, car({ speed: 600, driftAngle: 15 / DEG }));
+  assert.equal(fx.speed, 0);
+  run(fx, 0.3, fast);
+  run(fx, 0.3, car({ speed: 600, inGutter: true, gutterKey: 1 }));
+  assert.equal(fx.speed, 0);
+});
+
+test('演出: OFF にすると出ていた物も消える', () => {
+  const fx = new MangaFx();
+  run(fx, 0.2, car({ inGutter: true, gutterKey: 1 }));
+  run(fx, 0.1, car(), { ...defaults(), mangaFx: false });
+  assert.equal(fx.words.length, 0);
+  assert.equal(fx.panel, null);
+  assert.equal(fx.focus, 0);
+});
+
+test('演出: 実走行で、5 つのヘアピンの擬音が出て、擬音は車体の幅の外に出る', () => {
+  const st = defaults();
+  const v = new Vehicle(touge);
+  v.reset(0);
+  const fx = new MangaFx();
+  const seen = new Set();
+  while (v.progress < touge.length) {
+    v.update(1 / 60, st);
+    fx.update(1 / 60, v, st);
+    for (const w of fx.words) {
+      if (w.age > 0) continue;
+      seen.add(w);
+      assert.ok(Math.hypot(w.x - v.position.x, w.y - v.position.y) > st.carWidth / 2);
+    }
+  }
+  assert.ok([...seen].filter((w) => w.kind === 'clunk').length === 5);
+  assert.ok([...seen].some((w) => w.kind === 'scream'));
 });

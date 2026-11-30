@@ -31,6 +31,8 @@ const ASSETS = [
   'js/render/pad.js',
   'js/render/garage.js',
   'js/render/manga.js',
+  'js/render/manga-fx.js',
+  'js/manga-fx.js',
   'js/render/markings.js',
   'js/render/lighting.js',
   'js/render/particles.js',

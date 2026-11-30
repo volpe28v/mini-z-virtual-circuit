@@ -12,6 +12,7 @@ import { buildGarage, drawGarageFloor, drawPillars } from './render/garage.js';
 import { drawJumpMarks, drawFinishLine } from './render/markings.js';
 import { drawLighting, drawRain } from './render/lighting.js';
 import { buildManga, drawMangaFloor } from './render/manga.js';
+import { drawMangaFx } from './render/manga-fx.js';
 import { drawSparks, drawSmoke } from './render/particles.js';
 import { drawOverviewCar, drawDebugCar } from './render/debug.js';
 
@@ -44,6 +45,7 @@ export class Renderer {
     this._tmp = {};
     this.smoke = null; // SmokeSystem (main.js が設定)
     this.skids = null; // SkidMarks (main.js が設定)
+    this.fx = null; // MangaFx (main.js が設定。漫画風のコースだけで描く)
     this._skidPath = null;
     this._skidVersion = -1;
     this.smokeSprite = makeSmokeSprite();
@@ -123,6 +125,7 @@ export class Renderer {
       m.globalAlpha = 1;
     }
     if (this.perf) this.perf['ブラー複写'] = (this.perf['ブラー複写'] || 0) + performance.now() - tb;
+    if (this.theme === 'manga' && this.fx && !overview && !(off && off.has('fx'))) drawMangaFx(this, this.ctx, cam, this.fx);
     if (st.showCar && !overview) drawDebugCar(this, this.ctx, cam, st, vehicle);
     if (overview) drawOverviewCar(this, this.ctx, cam, vehicle);
   }

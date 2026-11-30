@@ -60,6 +60,7 @@ export const BOOLEANS = [
   { key: 'overview', label: 'コース全体を表示 (確認用。走行は続く)', def: false },
   { key: 'perf', label: '診断: 処理時間の内訳を画面に出す (確認用)', def: false },
   { key: 'gutter', label: '溝落とし (峠のヘアピンで側溝に前輪を落とす)', def: true },
+  { key: 'mangaFx', label: '漫画の演出 (峠: 擬音・スピード線・コマ)', def: true },
   { key: 'autoTime', label: '時間帯を自動で変える (昼→夕方→夜)', def: true },
   { key: 'autoWeather', label: '天候を自動で変える (晴れ→雨→晴れ)', def: true },
   { key: 'autoRes', label: '重いときは解像度を自動で下げる', def: true },
