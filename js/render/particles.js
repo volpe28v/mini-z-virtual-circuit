@@ -1,6 +1,7 @@
 // 煙の粒と、着地の火花。
 // r は Renderer。
 import { smokeAlpha, smokeSize } from '../smoke.js';
+import { drawMangaSmoke, drawMangaSparks } from './manga.js';
 
 // 着地の火花: 夜の暗さの上に、加算で明るく描く。細かい粒を大量に、粒ごとに明るさと長さを変える。
 // 線の太さは 0.6〜1.4mm (画面で数 px) の細い線 + 先端の小さな点。明るさを 4 段階にまとめて、描画の呼び出しを減らす
@@ -8,6 +9,10 @@ export function drawSparks(r, ctx, m) {
   const S = r.smoke;
   if (S.sparkCount === 0) return;
   ctx.setTransform(m.a, m.b, m.c, m.d, m.e, m.f);
+  if (r.theme === 'manga') {
+    drawMangaSparks(ctx, S);
+    return;
+  }
   ctx.globalCompositeOperation = 'lighter';
   ctx.lineCap = 'round';
   const LV = 4;
@@ -54,6 +59,10 @@ export function drawSparks(r, ctx, m) {
 
 export function drawSmoke(r, ctx, cam, viewR, wet = 0) {
   const S = r.smoke;
+  if (r.theme === 'manga') {
+    drawMangaSmoke(r, ctx, cam, viewR);
+    return;
+  }
   const sprite = wet > 0.3 ? r.spraySprite : r.smokeSprite;
   for (let i = 0; i < S.cap; i++) {
     if (!S.alive(i)) continue;

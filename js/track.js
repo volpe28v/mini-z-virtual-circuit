@@ -195,11 +195,55 @@ const DDLABO_POINTS = (() => {
   return out;
 })();
 
+// 峠 (漫画風): 6 本の直線を 5 つの 180° ヘアピン (右・左・右・左・右) でつないで下り、左側の緩い S 字で登り返して周回を閉じる。
+// 座標は mm (scale = 1)。y が大きいほど「下り」。スタートは一番上の直線
+const TOUGE_LEG = 700; // ヘアピンの間の直線の長さ
+const TOUGE_PITCH = 420; // 直線どうしの間隔 (= ヘアピンの直径)
+const TOUGE_RETURN_X = -680; // 登り返しの道の位置
+const TOUGE_HAIRPINS = [0, 1, 2, 3, 4].map((k) => ({ x: k % 2 ? 0 : TOUGE_LEG, y: k * TOUGE_PITCH, side: k % 2 ? -1 : 1 })); // side: 曲がる向き (+1 = 右)
+const TOUGE_POINTS = (() => {
+  const pts = [];
+  const R = TOUGE_PITCH / 2;
+  const arc = (cx, cy, r, a0, a1, n) => {
+    for (let k = 0; k <= n; k++) {
+      const a = ((a0 + ((a1 - a0) * k) / n) * Math.PI) / 180;
+      pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+    }
+  };
+  const line = (x0, y0, x1, y1) => {
+    const n = Math.max(1, Math.round(Math.hypot(x1 - x0, y1 - y0) / 120));
+    for (let k = 1; k < n; k++) pts.push([x0 + ((x1 - x0) * k) / n, y0 + ((y1 - y0) * k) / n]);
+  };
+  TOUGE_HAIRPINS.forEach((h, k) => {
+    line(k % 2 ? TOUGE_LEG : 0, h.y, h.x, h.y);
+    arc(h.x, h.y + R, R, -90, h.side > 0 ? 90 : -270, 8);
+  });
+  const bottom = TOUGE_HAIRPINS.length * TOUGE_PITCH;
+  const r = 300;
+  const x1 = TOUGE_RETURN_X + r;
+  line(TOUGE_LEG, bottom, x1, bottom);
+  arc(x1, bottom - r, r, 90, 180, 5); // 下の右コーナー: 西 → 北
+  const span = bottom - 2 * r;
+  for (let k = 1; k < 14; k++) {
+    const u = k / 14; // 両端で傾きが 0 になる S 字
+    pts.push([TOUGE_RETURN_X + 150 * Math.sin(2 * Math.PI * u) * Math.sin(Math.PI * u) ** 2, bottom - r - span * u]);
+  }
+  arc(x1, r, r, 180, 270, 5); // 上の右コーナー: 北 → 東
+  line(x1, 0, 0, 0);
+  const start = pts.findIndex(([x, y]) => y === 0 && x >= 0); // 最初の点 = 一番上の直線
+  return [...pts.slice(start), ...pts.slice(0, start)];
+})();
+// 側溝: ヘアピンの内側の [入口, 出口, 側]。側は法線の向き (右コーナーの内側が +1)
+const TOUGE_GUTTERS = TOUGE_HAIRPINS.map((h) => [[h.x, h.y], [h.x, h.y + TOUGE_PITCH], h.side]);
+export const GUTTER_INSET = 7; // 側溝の中心の、路面の端から内側への距離 (mm)
+export const GUTTER_WIDTH = 12;
+
 export const COURSES = {
   ridge: { id: 'ridge', name: 'Ridge 風サーキット', points: RIDGE_POINTS, scale: SKETCH_SCALE, theme: 'circuit', indoor: false, jumps: RIDGE_JUMPS, tunnels: RIDGE_TUNNELS, bridges: RIDGE_BRIDGES, beaches: RIDGE_BEACHES },
   ddlabo: { id: 'ddlabo', name: 'DDL M', points: DDLABO_POINTS, scale: DDLABO_SCALE, theme: 'pad', indoor: false, studio: true, mat: [2080, 1360], matMargin: 80, padLines: DDLABO_LINES, driftK: { low: 1 / 2500, high: 1 / 520, gain: 1.35, slide: 0 } },
   garage: { id: 'garage', name: '地下駐車場 (ドリフト)', points: GARAGE_POINTS, scale: 6.5, theme: 'garage', indoor: true, pillars: GARAGE_PILLARS },
 };
+COURSES.touge = { id: 'touge', name: '峠 (漫画風)', points: TOUGE_POINTS, scale: 1, theme: 'manga', indoor: false, studio: true, gutters: TOUGE_GUTTERS };
 export const COURSE_IDS = Object.keys(COURSES);
 
 // centripetal Catmull-Rom (alpha = 0.5)。閉ループ
@@ -354,6 +398,12 @@ export class Track {
     });
 
     this.beaches = (this.course.beaches || []).map(([a, b, side]) => {
+      const i0 = nearest(a);
+      const i1 = nearest(b);
+      return { i0, i1, s0: i0 * ds, s1: i1 * ds, side };
+    });
+
+    this.gutters = (this.course.gutters || []).map(([a, b, side]) => {
       const i0 = nearest(a);
       const i1 = nearest(b);
       return { i0, i1, s0: i0 * ds, s1: i1 * ds, side };

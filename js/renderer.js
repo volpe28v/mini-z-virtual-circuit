@@ -11,6 +11,7 @@ import { buildPad, drawPadFloor } from './render/pad.js';
 import { buildGarage, drawGarageFloor, drawPillars } from './render/garage.js';
 import { drawJumpMarks, drawFinishLine } from './render/markings.js';
 import { drawLighting, drawRain } from './render/lighting.js';
+import { buildManga, drawMangaFloor } from './render/manga.js';
 import { drawSparks, drawSmoke } from './render/particles.js';
 import { drawOverviewCar, drawDebugCar } from './render/debug.js';
 
@@ -20,6 +21,8 @@ const THEMES = {
   circuit: { ground: 'grass', runoff: true, kerb: ['#c4272c', '#e9e6de'], road: 'asphalt', floor: null, edge: true, finish: true, jump: true, pillars: false },
   garage: { ground: 'concreteDark', runoff: false, kerb: ['#e0b01c', '#25272c'], road: 'concrete', floor: 'garage', edge: true, finish: true, jump: false, pillars: true },
   pad: { ground: 'black', runoff: false, kerb: null, road: 'asphalt', floor: 'pad', edge: false, finish: false, jump: false, pillars: false },
+  // 白黒の漫画: 縁石や白線のかわりに、床の段階でペン線のガードレールなどを描く。skid: タイヤ痕の濃さ (3 段階)
+  manga: { ground: 'mangaGround', runoff: false, kerb: null, road: 'mangaRoad', floor: 'manga', edge: false, finish: true, jump: false, pillars: false, skid: [0.28, 0.5, 0.78] },
 };
 
 export class Renderer {
@@ -90,13 +93,14 @@ export class Renderer {
     const half = W / 2;
     const { roadSet, kerbSet } = buildRoadSets(this, st);
     const puddles = buildPuddles(this, half);
-    const lamps = this.theme === 'pad' ? [] : buildLamps(this, half);
+    const lamps = this.theme === 'pad' || this.theme === 'manga' ? [] : buildLamps(this, half);
     const garage = this.theme === 'garage' ? buildGarage(this, half, W) : null;
     const pad = this.theme === 'pad' ? buildPad(this) : null;
+    const manga = this.theme === 'manga' ? buildManga(this, half) : null;
     const tunnels = buildTunnels(this, half);
     const bridges = buildBridges(this, half);
     const beaches = buildBeaches(this, half);
-    this.world = { tunnels, bridges, beaches, W, roadSet, kerbSet, puddles, lamps, garage, pad };
+    this.world = { tunnels, bridges, beaches, W, roadSet, kerbSet, puddles, lamps, garage, pad, manga };
     buildMarks(this, st);
   }
 
@@ -221,6 +225,7 @@ export class Renderer {
           if (theme.floor === 'pad') drawPadFloor(this, ctx, w.pad, P);
           else if (rv) ctx.fill(rv.road);
           if (theme.floor === 'garage') drawGarageFloor(this, ctx, w.garage);
+          if (theme.floor === 'manga') drawMangaFloor(this, ctx, w.manga, f);
         },
       },
       {
@@ -267,9 +272,9 @@ export class Renderer {
         name: 'タイヤ痕',
         off: 'skid',
         when: () => this.skids && !this._overview,
-        run: ({ ctx, wet, vx0, vy0, vx1, vy1 }) => {
+        run: ({ ctx, wet, vx0, vy0, vx1, vy1, theme }) => {
           const f = 1 - 0.6 * wet; // 濡れた路面では痕が薄い
-          const alphas = [0.09 * f, 0.15 * f, 0.24 * f];
+          const alphas = (theme.skid || [0.09, 0.15, 0.24]).map((a) => a * f);
           const done = skidPaths(this, vx0, vy0, vx1, vy1);
           ctx.lineWidth = 4.5;
           for (let b = 0; b < 3; b++) {

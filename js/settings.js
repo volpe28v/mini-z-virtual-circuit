@@ -39,6 +39,7 @@ export const CHOICES = [
       ['ridge', 'Ridge 風サーキット'],
       ['garage', '地下駐車場 (ドリフト)'],
       ['ddlabo', 'DDL M'],
+      ['touge', '峠 (漫画風)'],
     ],
     def: 'ridge',
   },
