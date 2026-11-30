@@ -11,6 +11,8 @@ const PAPER = '#eceae3';
 const INK = '#141416';
 const RAIL_OFFSET = 15; // ガードレールの、路面の端から外への距離 (mm)
 const STEP = 2; // ペン線の点の間隔 (サンプル数。約 8mm)
+const SHAKE = 0.65; // 線の震えの強さ (手描き感が強すぎない程度)
+const PRESSURE = 0.18; // 線の太さの強弱 (太さに対する比)
 
 // 手の震え: 位置 x (格子の単位) のなめらかな乱数 (-1〜1)。period で元に戻るので、周回の継ぎ目で線が切れない
 export function inkNoise(x, period, seed) {
@@ -169,13 +171,13 @@ export function buildManga(r, half) {
   };
   // 太さの揺れる線: 両側の輪郭を結んだ面
   const brush = (p, idx, d, width, seed, shake) => {
-    const mid = (i) => d + shake * noise(i, 48, seed) + shake * 0.45 * noise(i, 17, seed + 1);
-    const w = (i) => (width * (1 + 0.6 * noise(i, 40, seed + 2))) / 2;
+    const mid = (i) => d + SHAKE * shake * (noise(i, 48, seed) + 0.45 * noise(i, 17, seed + 1));
+    const w = (i) => (width * (1 + PRESSURE * noise(i, 40, seed + 2))) / 2;
     idx.forEach((i, k) => off(r, p, i, mid(i) + w(i), k === 0));
     for (let k = idx.length - 1; k >= 0; k--) off(r, p, idx[k], mid(idx[k]) - w(idx[k]), false);
     p.closePath();
   };
-  const thin = (p, idx, d, seed, shake) => idx.forEach((i, k) => off(r, p, i, d + shake * noise(i, 45, seed), k === 0));
+  const thin = (p, idx, d, seed, shake) => idx.forEach((i, k) => off(r, p, i, d + SHAKE * shake * noise(i, 45, seed), k === 0));
 
   const base = chunkSet(r, chunkRanges(0, t.N, per), ['shoulder', 'ink', 'sketch', 'pencil', 'railBody', 'posts', 'cliff'], 60, (p, a, b, k) => {
     const idx = steps(a, b);
