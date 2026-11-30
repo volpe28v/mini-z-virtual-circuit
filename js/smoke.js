@@ -6,6 +6,7 @@ import { mulberry32 } from './rng.js';
 export const MAX_PARTICLES = 450;
 export const MAX_SPARKS = 360; // 着地の火花の上限
 export const MAX_AMOUNT = 3; // 設定「タイヤスモーク」の上限
+const GUTTER_SPARK_RATE = 140; // 側溝の火花 (個/秒)
 const MAX_ALPHA = 0.85; // 1 粒の不透明度の上限 (重なりで濃くなる)
 const DEG = 180 / Math.PI;
 const CARRY = 0.75; // 発生時に車の速度のうちどれだけを引き継ぐか
@@ -43,6 +44,7 @@ export class SmokeSystem {
     this.slife = new Float32Array(MAX_SPARKS); // 0 = 未使用
     this.sbr = new Float32Array(MAX_SPARKS); // 粒ごとの明るさ・大きさ (0.35〜1)
     this.shead = 0;
+    this.gutterAcc = 0; // 側溝の火花の発生の持ち越し
     this.acc = [0, 0]; // 左右の後輪の発生タイマー
     this.driftTime = 0; // ドリフトが続いている時間 (秒)。コーナーの間のわずかな中断では急に 0 に戻らない
     this.flow = [1, 1]; // 左右の後輪ごとの出方のむら (平均 1)
@@ -59,6 +61,7 @@ export class SmokeSystem {
     this.acc[0] = this.acc[1] = 0;
     this.driftTime = 0;
     this.puff = 0;
+    this.gutterAcc = 0;
     this._landings = null;
   }
 
@@ -119,6 +122,8 @@ export class SmokeSystem {
       this._sparks(veh, st);
       if (amount > 0) this._landing(veh, st, amount);
     }
+    if (veh.inGutter) this._gutterSparks(dt, veh, st);
+    else this.gutterAcc = 0;
     if (veh.air > 0) {
       this.acc[0] = this.acc[1] = 0; // 空中は煙が出ない
       return;
@@ -191,6 +196,32 @@ export class SmokeSystem {
         this.slife[i] = 0.25 + rnd() * 0.65;
         this.sbr[i] = 0.35 + 0.65 * rnd();
       }
+    }
+  }
+
+  // 側溝に入っている間、内側の前輪から、車体の外側・後ろへ火花を出し続ける (煙の設定とは別)
+  _gutterSparks(dt, veh, st) {
+    const g = carGeometry(st.carLength, st.carWidth);
+    const fx = Math.cos(veh.heading);
+    const fy = Math.sin(veh.heading);
+    const rx = -fy;
+    const ry = fx;
+    const side = veh.gutterSide;
+    const rnd = this.rng;
+    this.gutterAcc += GUTTER_SPARK_RATE * dt;
+    while (this.gutterAcc >= 1) {
+      this.gutterAcc -= 1;
+      const i = this.shead;
+      this.shead = (this.shead + 1) % MAX_SPARKS;
+      this.sx[i] = veh.position.x + fx * (g.wheelbase / 2) + rx * side * (g.track / 2);
+      this.sy[i] = veh.position.y + fy * (g.wheelbase / 2) + ry * side * (g.track / 2);
+      const sp = 250 + rnd() * 500;
+      const back = -0.4 - rnd();
+      this.svx[i] = veh.velocity.x * 0.7 + (rx * side + fx * back) * sp;
+      this.svy[i] = veh.velocity.y * 0.7 + (ry * side + fy * back) * sp;
+      this.sage[i] = 0;
+      this.slife[i] = 0.15 + rnd() * 0.3;
+      this.sbr[i] = 0.35 + 0.65 * rnd();
     }
   }
 
