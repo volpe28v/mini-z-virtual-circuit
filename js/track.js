@@ -195,11 +195,112 @@ const DDLABO_POINTS = (() => {
   return out;
 })();
 
+// 峠 (漫画風): 区間の並び (直線の長さ / 円弧の半径と角度) で形を決める。角度は + が右コーナー。座標は mm (scale = 1)。
+// スタートは上辺を東へ。時計回りに、高速コーナー → 橋 → S 字 → トンネル → ジャンプ → 3 連ヘアピン → 狭い区間 → 登り返し。
+// FIT の直線は、周回がちょうど閉じるように長さを計算する (南北向きと東西向きを 1 本ずつ)
+const FIT = null;
+const L = (len) => ({ len });
+const A = (r, deg) => ({ r, deg });
+const TOUGE_SECTIONS = [
+  ['start', [L(900)]],
+  ['sweeper', [A(600, 90)]],
+  ['bridge', [L(500)]],
+  ['ess', [A(260, -50), A(260, 100), A(260, -50)]],
+  ['tunnel', [A(600, 90)]],
+  ['jump', [L(700)]],
+  ['approach', [A(210, 90), L(800)]],
+  ['hairpin1', [A(190, -180)]],
+  ['leg1', [L(950)]],
+  ['hairpin2', [A(260, 180)]],
+  ['leg2', [L(700)]],
+  ['hairpin3', [A(210, -180)]],
+  ['leg3', [L(500)]],
+  ['narrow', [A(220, 90), L(200), A(220, 90)]],
+  ['climb', [A(400, -40), A(400, 40), L(FIT), A(400, 40), A(400, -40), A(500, 90), L(FIT)]],
+];
+
+// 区間の並びを制御点にする。戻りは { points, zones: { 名前: [始点, 終点] } }
+function buildSections(sections) {
+  const rad = (d) => (d * Math.PI) / 180;
+  // 直線 (長さ未定は 0 として) と円弧を順にたどる。visit(名前, 部品, 位置, 向き) を呼ぶ
+  const walk = (lengths, visit) => {
+    let x = 0;
+    let y = 0;
+    let h = 0;
+    let fit = 0;
+    for (const [name, parts] of sections) {
+      for (const p of parts) {
+        const len = p.r ? 0 : (p.len ?? lengths[fit++]);
+        if (visit) visit(name, p, len, x, y, h);
+        if (p.r) {
+          const s = Math.sign(p.deg);
+          const cx = x - Math.sin(rad(h)) * p.r * s;
+          const cy = y + Math.cos(rad(h)) * p.r * s;
+          h += p.deg;
+          x = cx + Math.sin(rad(h)) * p.r * s;
+          y = cy - Math.cos(rad(h)) * p.r * s;
+        } else {
+          x += Math.cos(rad(h)) * len;
+          y += Math.sin(rad(h)) * len;
+        }
+      }
+    }
+    return [x, y];
+  };
+  // 長さ未定の 2 本の向きから、終点が始点へ戻る長さを解く
+  const dirs = [];
+  walk([0, 0], (n, p, len, x, y, h) => {
+    if (!p.r && p.len === FIT) dirs.push([Math.cos(rad(h)), Math.sin(rad(h))]);
+  });
+  const [ex, ey] = walk([0, 0]);
+  const [[ax, ay], [bx, by]] = dirs;
+  const det = ax * by - bx * ay;
+  const fitted = [(-ex * by + ey * bx) / det, (-ey * ax + ex * ay) / det];
+
+  const points = [];
+  const zones = {};
+  walk(fitted, (name, p, len, x, y, h) => {
+    const first = points.length;
+    if (p.r) {
+      const s = Math.sign(p.deg);
+      const cx = x - Math.sin(rad(h)) * p.r * s;
+      const cy = y + Math.cos(rad(h)) * p.r * s;
+      const n = Math.ceil(Math.abs(p.deg) / 20);
+      for (let k = 0; k < n; k++) {
+        const a = rad(h + (p.deg * k) / n);
+        points.push([cx + Math.sin(a) * p.r * s, cy - Math.cos(a) * p.r * s]);
+      }
+    } else {
+      const n = Math.max(1, Math.round(len / 100));
+      for (let k = 0; k < n; k++) points.push([x + (Math.cos(rad(h)) * len * k) / n, y + (Math.sin(rad(h)) * len * k) / n]);
+    }
+    zones[name] ||= [points[first], null];
+  });
+  const names = Object.keys(zones);
+  names.forEach((n, i) => {
+    zones[n][1] = i + 1 < names.length ? zones[names[i + 1]][0] : points[points.length - 1];
+  });
+  return { points, zones, fitted };
+}
+export const TOUGE = buildSections(TOUGE_SECTIONS);
+// 側溝: ヘアピンの内側の [入口, 出口, 側]。側は法線の向き (右コーナーの内側が +1)
+const TOUGE_GUTTERS = [['hairpin1', -1], ['hairpin2', 1], ['hairpin3', -1]].map(([name, side]) => [...TOUGE.zones[name], side]);
+// 橋・トンネル・ジャンプ台 (仕組みは ridge と同じ)
+const along = ([p, q], f) => [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f];
+const TOUGE_BRIDGES = [TOUGE.zones.bridge];
+const TOUGE_TUNNELS = [TOUGE.zones.tunnel];
+const TOUGE_JUMPS = [along(TOUGE.zones.jump, 0.2)];
+const NARROW_SCALE = 0.8; // 狭い区間の道幅 (通常に対する比)
+const NARROW_RAMP = 150; // 道幅を変える長さ (mm)
+export const GUTTER_INSET = 7; // 側溝の中心の、路面の端から内側への距離 (mm)
+export const GUTTER_WIDTH = 12;
+
 export const COURSES = {
   ridge: { id: 'ridge', name: 'Ridge 風サーキット', points: RIDGE_POINTS, scale: SKETCH_SCALE, theme: 'circuit', indoor: false, jumps: RIDGE_JUMPS, tunnels: RIDGE_TUNNELS, bridges: RIDGE_BRIDGES, beaches: RIDGE_BEACHES },
   ddlabo: { id: 'ddlabo', name: 'DDL M', points: DDLABO_POINTS, scale: DDLABO_SCALE, theme: 'pad', indoor: false, studio: true, mat: [2080, 1360], matMargin: 80, padLines: DDLABO_LINES, driftK: { low: 1 / 2500, high: 1 / 520, gain: 1.35, slide: 0 } },
   garage: { id: 'garage', name: '地下駐車場 (ドリフト)', points: GARAGE_POINTS, scale: 6.5, theme: 'garage', indoor: true, pillars: GARAGE_PILLARS },
 };
+COURSES.touge = { id: 'touge', name: '峠 (漫画風)', points: TOUGE.points, scale: 1, theme: 'manga', indoor: false, studio: true, zones: TOUGE.zones, gutters: TOUGE_GUTTERS, bridges: TOUGE_BRIDGES, tunnels: TOUGE_TUNNELS, jumps: TOUGE_JUMPS, narrows: [TOUGE.zones.narrow] };
 export const COURSE_IDS = Object.keys(COURSES);
 
 // centripetal Catmull-Rom (alpha = 0.5)。閉ループ
@@ -359,6 +460,33 @@ export class Track {
       return { i0, i1, s0: i0 * ds, s1: i1 * ds, side };
     });
 
+    this.gutters = (this.course.gutters || []).map(([a, b, side]) => {
+      const i0 = nearest(a);
+      const i1 = nearest(b);
+      return { i0, i1, s0: i0 * ds, s1: i1 * ds, side };
+    });
+
+    // 区間 (名前つき)。景色と演出が使う
+    this.zones = Object.entries(this.course.zones || {}).map(([name, [a, b]]) => {
+      const i0 = nearest(a);
+      const i1 = nearest(b);
+      return { name, i0, i1, s0: i0 * ds, s1: i1 * ds };
+    });
+
+    // 道幅の倍率 (サンプルごと)。狭い区間は NARROW_SCALE で、前後はなめらかに変える。指定の無いコースはすべて 1
+    this.widthScale = new Float64Array(N).fill(1);
+    for (const [a, b] of this.course.narrows || []) {
+      const s0 = nearest(a) * ds;
+      const s1 = nearest(b) * ds;
+      for (let i = 0; i < N; i++) {
+        const s = i * ds;
+        const outside = Math.max(s0 - s, s - s1, 0);
+        if (outside >= NARROW_RAMP) continue;
+        const u = 1 - outside / NARROW_RAMP;
+        this.widthScale[i] = 1 - (1 - NARROW_SCALE) * u * u * (3 - 2 * u);
+      }
+    }
+
     this.padLines = (this.course.padLines || []).map(({ side, d, from, to }) => ({ side, d, i0: nearest(from), i1: nearest(to) }));
 
     // ジャンプ台: 図の点に最も近い走行距離 (踏み切り位置)
@@ -423,6 +551,18 @@ export class Track {
     out.theta = this.theta[i] + wrapAngle(this.theta[j] - this.theta[i]) * t;
     out.kappa = this.kappa[i] + (this.kappa[j] - this.kappa[i]) * t;
     return out;
+  }
+
+  widthAt(s) {
+    const { N, ds } = this;
+    const i = Math.round(s / ds) % N;
+    return this.widthScale[(i + N) % N];
+  }
+
+  zoneAt(s) {
+    const L = this.length;
+    const m = ((s % L) + L) % L;
+    return this.zones.find((z) => m >= z.s0 && m < z.s1) || null;
   }
 
   kappaAt(s) {

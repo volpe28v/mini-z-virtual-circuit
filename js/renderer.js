@@ -11,6 +11,9 @@ import { buildPad, drawPadFloor } from './render/pad.js';
 import { buildGarage, drawGarageFloor, drawPillars } from './render/garage.js';
 import { drawJumpMarks, drawFinishLine } from './render/markings.js';
 import { drawLighting, drawRain } from './render/lighting.js';
+import { buildManga, drawMangaFinish, drawMangaFloor } from './render/manga.js';
+import { buildMangaScenery, drawMangaUnder, drawMangaOver } from './render/manga-scenery.js';
+import { drawMangaFx } from './render/manga-fx.js';
 import { drawSparks, drawSmoke } from './render/particles.js';
 import { drawOverviewCar, drawDebugCar } from './render/debug.js';
 
@@ -20,6 +23,10 @@ const THEMES = {
   circuit: { ground: 'grass', runoff: true, kerb: ['#c4272c', '#e9e6de'], road: 'asphalt', floor: null, edge: true, finish: true, jump: true, pillars: false },
   garage: { ground: 'concreteDark', runoff: false, kerb: ['#e0b01c', '#25272c'], road: 'concrete', floor: 'garage', edge: true, finish: true, jump: false, pillars: true },
   pad: { ground: 'black', runoff: false, kerb: null, road: 'asphalt', floor: 'pad', edge: false, finish: false, jump: false, pillars: false },
+  // 白黒の漫画: 縁石や白線のかわりに、床の段階でペン線のガードレールなどを描く。skid: タイヤ痕の濃さ (3 段階)
+  manga: { ground: 'mangaGround', runoff: false, kerb: null, road: 'mangaRoad', floor: 'manga', edge: false, finish: true, jump: false, pillars: false, skid: [0.35, 0.6, 0.85],
+    // 手描きに見えるよう、灰色の帯 (黒ずみ) と残像 (ブラー) は出さない。タイヤ痕はかすれた筆の線
+    rubber: false, blur: false, brushSkid: true },
 };
 
 export class Renderer {
@@ -41,6 +48,7 @@ export class Renderer {
     this._tmp = {};
     this.smoke = null; // SmokeSystem (main.js が設定)
     this.skids = null; // SkidMarks (main.js が設定)
+    this.fx = null; // MangaFx (main.js が設定。漫画風のコースだけで描く)
     this._skidPath = null;
     this._skidVersion = -1;
     this.smokeSprite = makeSmokeSprite();
@@ -90,13 +98,16 @@ export class Renderer {
     const half = W / 2;
     const { roadSet, kerbSet } = buildRoadSets(this, st);
     const puddles = buildPuddles(this, half);
-    const lamps = this.theme === 'pad' ? [] : buildLamps(this, half);
+    const lamps = this.theme === 'pad' || this.theme === 'manga' ? [] : buildLamps(this, half);
     const garage = this.theme === 'garage' ? buildGarage(this, half, W) : null;
     const pad = this.theme === 'pad' ? buildPad(this) : null;
-    const tunnels = buildTunnels(this, half);
-    const bridges = buildBridges(this, half);
+    const manga = this.theme === 'manga' ? buildManga(this, half) : null;
+    if (manga) manga.scenery = buildMangaScenery(this, half);
+    // 漫画風のコースは、トンネルと橋を実写風の部品でなく漫画の絵 (render/manga-scenery.js) で描く
+    const tunnels = this.theme === 'manga' ? [] : buildTunnels(this, half);
+    const bridges = this.theme === 'manga' ? [] : buildBridges(this, half);
     const beaches = buildBeaches(this, half);
-    this.world = { tunnels, bridges, beaches, W, roadSet, kerbSet, puddles, lamps, garage, pad };
+    this.world = { tunnels, bridges, beaches, W, roadSet, kerbSet, puddles, lamps, garage, pad, manga };
     buildMarks(this, st);
   }
 
@@ -106,7 +117,7 @@ export class Renderer {
     this._overview = overview;
     this.stats = { vertices: 0 }; // 1 フレームで処理した、周回の図形の頂点の数 (画面に入る塊だけを数える)
     const off = this.off; // 診断 (?off=...): 効果を 1 つずつ切って、重さの原因を実機で切り分ける
-    const blurOn = st.motionBlur > 0.01 && !overview && !(off && off.has('blur')) && !this.noBlur;
+    const blurOn = st.motionBlur > 0.01 && !overview && !(off && off.has('blur')) && !this.noBlur && (THEMES[this.theme] || THEMES.circuit).blur !== false;
     const ctx = blurOn ? this.sctx : this.ctx;
     this._drawWorld(ctx, cam, st);
     const tb = this.perf ? performance.now() : 0;
@@ -119,6 +130,7 @@ export class Renderer {
       m.globalAlpha = 1;
     }
     if (this.perf) this.perf['ブラー複写'] = (this.perf['ブラー複写'] || 0) + performance.now() - tb;
+    if (this.theme === 'manga' && this.fx && !overview && !(off && off.has('fx'))) drawMangaFx(this, this.ctx, cam, this.fx);
     if (st.showCar && !overview) drawDebugCar(this, this.ctx, cam, st, vehicle);
     if (overview) drawOverviewCar(this, this.ctx, cam, vehicle);
   }
@@ -213,6 +225,7 @@ export class Renderer {
           full(f);
         },
       },
+      { name: '景色', when: (f) => f.w.manga, run: (f) => drawMangaUnder(this, f.ctx, f.w.manga.scenery, f) },
       {
         name: '路面',
         run: (f) => {
@@ -221,6 +234,7 @@ export class Renderer {
           if (theme.floor === 'pad') drawPadFloor(this, ctx, w.pad, P);
           else if (rv) ctx.fill(rv.road);
           if (theme.floor === 'garage') drawGarageFloor(this, ctx, w.garage);
+          if (theme.floor === 'manga') drawMangaFloor(this, ctx, w.manga, f);
         },
       },
       {
@@ -245,6 +259,7 @@ export class Renderer {
       {
         name: '黒ずみ', // ラバーライン (走行ラインの黒ずみ)
         off: 'rubber',
+        when: (f) => f.theme.rubber !== false,
         run: ({ ctx, w, wet, vx0, vy0, vx1, vy1, stats }) => {
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
@@ -267,9 +282,9 @@ export class Renderer {
         name: 'タイヤ痕',
         off: 'skid',
         when: () => this.skids && !this._overview,
-        run: ({ ctx, wet, vx0, vy0, vx1, vy1 }) => {
+        run: ({ ctx, wet, vx0, vy0, vx1, vy1, theme }) => {
           const f = 1 - 0.6 * wet; // 濡れた路面では痕が薄い
-          const alphas = [0.09 * f, 0.15 * f, 0.24 * f];
+          const alphas = (theme.skid || [0.09, 0.15, 0.24]).map((a) => a * f);
           const done = skidPaths(this, vx0, vy0, vx1, vy1);
           ctx.lineWidth = 4.5;
           for (let b = 0; b < 3; b++) {
@@ -278,6 +293,19 @@ export class Renderer {
             // 記録中 (まだ区切っていない) の痕
             for (const cur of this.skids.open) {
               if (!cur || cur.b !== b || cur.pts.length < 4) continue;
+              ctx.beginPath();
+              ctx.moveTo(cur.pts[0], cur.pts[1]);
+              for (let i = 2; i < cur.pts.length; i += 2) ctx.lineTo(cur.pts[i], cur.pts[i + 1]);
+              ctx.stroke();
+            }
+          }
+          // 筆のかすれ: 痕の中央に紙の白い筋を入れて、2 本の毛筋に分ける
+          if (theme.brushSkid) {
+            ctx.strokeStyle = 'rgba(236,234,227,0.7)';
+            ctx.lineWidth = 1.1;
+            for (const p of done) ctx.stroke(p);
+            for (const cur of this.skids.open) {
+              if (!cur || cur.pts.length < 4) continue;
               ctx.beginPath();
               ctx.moveTo(cur.pts[0], cur.pts[1]);
               for (let i = 2; i < cur.pts.length; i += 2) ctx.lineTo(cur.pts[i], cur.pts[i + 1]);
@@ -297,12 +325,13 @@ export class Renderer {
           ctx.stroke(rv.right);
         },
       },
+      { name: '漫画の上物', when: (f) => f.w.manga, run: (f) => drawMangaOver(this, f.ctx, f.w.manga.scenery, f) },
       { name: 'トンネル', off: 'tunnel', when: (f) => f.w.tunnels.length, run: ({ ctx, P }) => drawTunnels(this, ctx, P) },
       { name: '橋', off: 'bridge', when: (f) => f.w.bridges.length, run: ({ ctx }) => drawBridges(this, ctx) },
       {
         name: 'マーク', // スタートライン、ジャンプ台、駐車場の柱
         run: ({ ctx, w, st, theme }) => {
-          if (theme.finish) drawFinishLine(this, ctx, w.W);
+          if (theme.finish) (theme.floor === 'manga' ? drawMangaFinish : drawFinishLine)(this, ctx, w.W);
           if (theme.jump && st.jump > 0) drawJumpMarks(this, ctx, w.W);
           if (theme.pillars) drawPillars(this, ctx, w.garage);
         },

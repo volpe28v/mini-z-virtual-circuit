@@ -9,11 +9,12 @@ import { SmokeSystem } from './smoke.js';
 import { Weather } from './weather.js';
 import { TimeOfDay } from './daylight.js';
 import { SkidMarks } from './skids.js';
+import { MangaFx } from './manga-fx.js';
 import { createUI } from './ui.js';
 
 const params = new URLSearchParams(location.search);
 const overviewParamPerf = params.has('perf');
-// 診断 (?off=light,rain,...): 効果を 1 つずつ切る。名前: blur, light, rain, wet, smoke, spark, tunnel, bridge, beach, skid, rubber。? だけ付けて数える用に ?perf と併せて使う
+// 診断 (?off=light,rain,...): 効果を 1 つずつ切る。名前: fx, blur, light, rain, wet, smoke, spark, tunnel, bridge, beach, skid, rubber。? だけ付けて数える用に ?perf と併せて使う
 const offSet = new Set((params.get('off') || '').split(',').map((v) => v.trim()).filter(Boolean));
 const overviewParam = params.has('overview'); // コース全体の俯瞰 (確認用。設定の「コース全体を表示」でも切り替えられる)
 
@@ -33,6 +34,8 @@ const textures = makeAllTextures();
 const renderer = new Renderer(canvas, track, textures);
 const smoke = new SmokeSystem();
 renderer.smoke = smoke;
+const mangaFx = new MangaFx();
+renderer.fx = mangaFx;
 // 実行時の設定: 保存する設定 (settings) に、いまの天候 (wet・rain) だけを重ねたもの。保存の対象にはしない
 const weather = new Weather();
 const timeOfDay = new TimeOfDay();
@@ -54,6 +57,7 @@ function applyCourse() {
   renderer.setTrack(track);
   renderer.buildWorld(settings);
   smoke.reset();
+  mangaFx.reset();
   if (window.__mzvc) Object.assign(window.__mzvc, { track, skids });
 }
 
@@ -69,7 +73,7 @@ function scheduleRebuild() {
   rebuildTimer = setTimeout(() => renderer.buildWorld(settings), 150);
 }
 // ラバーライン (走行ラインの黒ずみ) の作り直しが必要な設定。タイヤ痕は走行中に記録するので対象外
-const REBUILD_KEYS = new Set(['speed', 'maxDrift', 'driftStrength', 'feint', 'carry', 'wander', 'trackWidth']);
+const REBUILD_KEYS = new Set(['speed', 'maxDrift', 'driftStrength', 'feint', 'carry', 'wander', 'trackWidth', 'gutter', 'carLength', 'carWidth']);
 
 function applyBrightness() {
   canvas.style.filter = settings.brightness === 1 ? '' : `brightness(${settings.brightness})`;
@@ -110,6 +114,7 @@ const ui = createUI(settings, {
     const d = defaults();
     Object.assign(settings, d);
     if (track.course.id !== settings.course) applyCourse();
+    mangaFx.reset();
     quality.reset();
     renderer.lite = 0;
     renderer.noBlur = false;
@@ -203,6 +208,7 @@ function frame(now) {
   if (settings.playing) {
     vehicle.update(dt, live, (v) => skids.update(v, live)); // タイヤ痕は固定ステップごとに記録
     smoke.update(dt, vehicle, live);
+    if (track.course.theme === 'manga') mangaFx.update(dt, vehicle, live);
   }
 
   const tB = perf ? performance.now() : 0;
@@ -326,4 +332,4 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 }
 
 // テスト用に公開 (Playwright から状態を確認する)
-window.__mzvc = { timeOfDay, weather, live, settings, vehicle, track, renderer, smoke, skids, sanitize };
+window.__mzvc = { mangaFx, timeOfDay, weather, live, settings, vehicle, track, renderer, smoke, skids, sanitize };

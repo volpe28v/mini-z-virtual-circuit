@@ -2,6 +2,7 @@
 // r は Renderer (tex・patCache などを持つ)。
 import { mulberry32 } from '../rng.js';
 import { TILE_MM } from '../textures.js';
+import { MANGA_SOLID, MANGA_TILE_MM, makeMangaTile } from './manga.js';
 
 export const WATER_TILE_MM = 150;
 
@@ -63,6 +64,11 @@ export function patterns(r, ctx) {
     let v = null;
     Object.defineProperty(p, name, { get: () => (v ||= mk(r.tex[name], TILE_MM[name])), enumerable: true });
   }
+  // 峠 (漫画風) のタイルも、使うときに作る
+  for (const name of Object.keys(MANGA_TILE_MM)) {
+    let v = null;
+    Object.defineProperty(p, name, { get: () => (v ||= mk(makeMangaTile(name), MANGA_TILE_MM[name])), enumerable: true });
+  }
   // 軽量表示用: テクスチャの平均色 (回転するパターンの全画面塗りは重いので、単色で置き換える)
   const avg = (img) => {
     const c = document.createElement('canvas');
@@ -77,10 +83,12 @@ export function patterns(r, ctx) {
     let v = null;
     Object.defineProperty(solid, name, { get: () => (v ||= avg(r.tex[name])), enumerable: true });
   }
+  Object.assign(solid, MANGA_SOLID);
   p.solid = solid;
   // 軽量表示用の P: パターンの代わりに平均色 (単色) を返す。必要になるまでテクスチャは作らない
   const lite = Object.create(p);
   for (const n of ['asphalt', 'grass', 'gravel']) lite[n] = solid[n];
+  for (const n of Object.keys(MANGA_SOLID)) Object.defineProperty(lite, n, { value: MANGA_SOLID[n] });
   for (const n of ['concrete', 'concreteDark']) Object.defineProperty(lite, n, { get: () => solid[n] });
   Object.defineProperty(p, 'lite', { value: lite, enumerable: false });
   r.patCache.set(ctx, p);

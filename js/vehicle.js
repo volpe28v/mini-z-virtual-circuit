@@ -1,5 +1,7 @@
 // 仮想車両。位置・速度・車体の向き・進行方向・ドリフト角を管理する (DOM 非依存)。
 // heading = travelDirection + driftAngle。進行方向と車体の向きは独立に持つ。
+import { carGeometry } from './camera.js';
+import { GUTTER_INSET } from './track.js';
 
 const DEG = Math.PI / 180;
 const FIXED_STEP = 1 / 120;
@@ -13,6 +15,10 @@ const VIB_DEG = 0.8; // ドリフト中の細かい振動の振れ幅 (車体の
 const VIB_HZ = [2.4, 3.9, 6.1]; // 振動の周波数 (Hz)。60fps で 10 フレーム以上かけて 1 往復するので、処理落ちに見えず、柔らかく揺れる
 const VIB_W = [1, 0.62, 0.34]; // それぞれの重み
 const YAW_TAU = 0.1; // 車体の回りやすさ (秒): 向きを変える力が立ち上がるまでの遅れ。小さいと反応が機敏、大きいともっさり
+const GUTTER_LOOK_S = 0.4; // 溝落としの区間の手前から、寄せ始める時間
+const GUTTER_BLEND_TAU = 0.15; // 通常のラインと溝へ寄せるラインを混ぜ替える時間定数
+const GUTTER_OMEGA = 9; // 溝へ寄せている間の、横位置のばねの速さ (通常は 2.5)
+const GUTTER_CATCH = 6; // 内側の前輪が、溝の中心からこの距離以内なら、溝に入っている (mm)
 const FEINT_ANGLE = 0.7; // フェイントの振り出し角 (最大ドリフト角に対する比。設定 1 のとき)
 
 function smoothstep(a, b, x) {
@@ -89,6 +95,10 @@ export class Vehicle {
     this._first = true;
     this._hold = 0;
     this._lap = -1;
+    this.gutterW = 0; // 溝へ寄せる度合い 0〜1
+    this.inGutter = false; // 内側の前輪が側溝に入っている
+    this.gutterSide = 0; // 入っている (寄せている) 側溝の側。法線の向きが +1
+    this.gutterKey = -1; // 区間ごと・周ごとに違う番号 (演出を区間につき 1 回にする)
     this.air = 0; // 浮き具合 0〜1 (0 = 接地)
     this._airT = -1; // 滞空の経過時間 (秒)。負なら接地
     this.landT = 99; // 着地してからの時間 (秒)
@@ -206,16 +216,25 @@ export class Vehicle {
     // 横オフセット: ドリフト中にコーナーの外側へ膨らむ
     // ライン取りのふらつき: 道幅の中で左右にゆるやかに動く。コーナーの中では控えめ (ドリフトの外への膨らみが主役)
     const wander = Math.min(2, Math.max(0, st.wander ?? 0));
-    const wTarget = wander * 0.3 * st.trackWidth * wanderAt(this.progress) * (1 - 0.6 * g0);
+    const width = this.track.widthAt(this.progress); // 狭い区間では 1 より小さい
+    const wTarget = width * wander * 0.3 * st.trackWidth * wanderAt(this.progress) * (1 - 0.6 * g0);
     let oTarget =
       -Math.sign(this._hold) * Math.min(1, Math.abs(this._hold) / Math.max(1e-6, maxD * 0.8)) * 0.14 * this.slideGain * st.trackWidth * Math.min(1, strength) +
       // フェイント中は、車体を振った側 (コーナーの外側) へ少し寄る
       -(this._feintDir || 0) * this._feintW * 0.06 * st.trackWidth * Math.min(1, feint) +
       this.offsetBias +
       wTarget;
-    const oLim = 0.36 * (1 + Math.max(0, this.slideGain - 1) * 0.5) * st.trackWidth; // 車体が道幅から大きくはみ出さないよう、目標を丸める
+    const oLim = 0.36 * (1 + Math.max(0, this.slideGain - 1) * 0.5) * st.trackWidth * width; // 車体が道幅から大きくはみ出さないよう、目標を丸める
     oTarget = Math.min(oLim, Math.max(-oLim, oTarget));
-    const oOmega = 2.5;
+    // 溝落とし: ヘアピンでは、通常のラインの代わりに、内側の前輪が側溝に来る横位置を目指す
+    const gutter = this._gutterZone(st);
+    this.gutterW += ((gutter ? 1 : 0) - this.gutterW) * (1 - Math.exp(-dt / GUTTER_BLEND_TAU));
+    if (gutter) this.gutterSide = gutter.side;
+    if (this.gutterW > 1e-4) {
+      const aim = this.gutterSide * (st.trackWidth / 2 - GUTTER_INSET) - this._frontWheelFromCenter(st);
+      oTarget += (Math.min(oLim, Math.max(-oLim, aim)) - oTarget) * this.gutterW;
+    }
+    const oOmega = lerp(2.5, GUTTER_OMEGA, this.gutterW);
     const oAcc = oOmega * oOmega * (oTarget - this.offset) - 2 * oOmega * this.offsetRate;
     this.offsetRate += oAcc * dt;
     this.offset += this.offsetRate * dt;
@@ -224,6 +243,40 @@ export class Vehicle {
     this.progress += this.speed * dt;
     this._jump(before, dt, st, kLook);
     this._compose();
+    this._gutterContact(st, gutter);
+  }
+
+  // いま寄せるべき側溝の区間 (手前の寄せ始めを含む)。無ければ null
+  _gutterZone(st) {
+    const list = this.track.gutters;
+    if (!st.gutter || !list || !list.length) return null;
+    const L = this.track.length;
+    const s = ((this.progress % L) + L) % L;
+    const look = this.speed * GUTTER_LOOK_S;
+    for (let i = 0; i < list.length; i++) {
+      const g = list[i];
+      if (s >= g.s0 - look && s < g.s1) {
+        return { index: i, side: g.side, inside: s >= g.s0, key: Math.floor(this.progress / L) * list.length + i };
+      }
+    }
+    return null;
+  }
+
+  // 車両の中心から見た、溝の側の前輪の横位置 (走行ラインの法線方向、mm)
+  _frontWheelFromCenter(st) {
+    const g = carGeometry(st.carLength, st.carWidth);
+    const rel = this.heading - this.track.at(this.progress, this._c).theta;
+    return Math.sin(rel) * (g.wheelbase / 2) + this.gutterSide * Math.cos(rel) * (g.track / 2);
+  }
+
+  _gutterContact(st, gutter) {
+    this.inGutter = false;
+    if (!gutter || !gutter.inside || this._airT >= 0) return;
+    const wheel = this.offset + this._frontWheelFromCenter(st);
+    if (Math.abs(wheel - gutter.side * (st.trackWidth / 2 - GUTTER_INSET)) <= GUTTER_CATCH) {
+      this.inGutter = true;
+      this.gutterKey = gutter.key;
+    }
   }
 
   // ドリフト中の細かい振動: 実車は、滑っている間、修正舵 (カウンターステア) で車体が細かく振れる。
