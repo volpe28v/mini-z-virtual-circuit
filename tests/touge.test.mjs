@@ -5,6 +5,7 @@ import { Vehicle } from '../js/vehicle.js';
 import { defaults, sanitize } from '../js/settings.js';
 import { SmokeSystem } from '../js/smoke.js';
 import { MangaFx } from '../js/manga-fx.js';
+import { inkNoise } from '../js/render/manga.js';
 
 const DEG = 180 / Math.PI;
 const touge = new Track('touge');
@@ -238,4 +239,14 @@ test('演出: 実走行で、5 つのヘアピンの擬音が出て、擬音は�
   }
   assert.ok([...seen].filter((w) => w.kind === 'clunk').length === 5);
   assert.ok([...seen].some((w) => w.kind === 'scream'));
+});
+
+test('手描きの線の震え: なめらかで、周期で元に戻る (周回の継ぎ目で線が切れない)', () => {
+  for (let x = 0; x < 20; x += 0.05) {
+    const v = inkNoise(x, 20, 3);
+    assert.ok(Math.abs(v) <= 1);
+    assert.ok(Math.abs(inkNoise(x + 0.01, 20, 3) - v) < 0.05);
+    assert.ok(Math.abs(inkNoise(x + 20, 20, 3) - v) < 1e-9);
+  }
+  assert.ok(Math.abs(inkNoise(19.999, 20, 3) - inkNoise(0, 20, 3)) < 0.01);
 });

@@ -7,10 +7,45 @@ import { FOCUS_TIME, PANEL_TIME } from '../manga-fx.js';
 const INK = '#141416';
 const FONT = '900 112px "Hiragino Kaku Gothic StdN", "Hiragino Sans", "Noto Sans JP", sans-serif';
 const TEXT = { scream: 'ギャアア', clunk: 'ガコッ' };
-const CHAR_MM = 17; // 擬音の 1 文字の大きさ
+const CHAR_MM = 20; // 擬音の 1 文字の大きさ
 const CELL = 140; // 1 文字ぶんの offscreen の大きさ (px)
 
-// 縦書きの擬音: 太い黒の縁と白い中身。1 文字ずつ少し傾けて手描き風にする
+// 描いた絵の画素を、なめらかな乱数だけずらして、フォントの整った輪郭を手描きのようにがたつかせる (一度だけ)
+function roughen(c, amp, grain, seed) {
+  const g = c.getContext('2d');
+  const W = c.width;
+  const H = c.height;
+  const src = g.getImageData(0, 0, W, H);
+  const out = g.createImageData(W, H);
+  const from = new Uint32Array(src.data.buffer);
+  const to = new Uint32Array(out.data.buffer);
+  const cols = Math.ceil(W / grain) + 2;
+  const rows = Math.ceil(H / grain) + 2;
+  const rnd = mulberry32(seed);
+  const field = () => Float32Array.from({ length: cols * rows }, () => (rnd() - 0.5) * 2 * amp);
+  const fx = field();
+  const fy = field();
+  const at = (f, x, y) => {
+    const u = x / grain;
+    const v = y / grain;
+    const i = Math.floor(u);
+    const j = Math.floor(v);
+    const a = f[j * cols + i] + (f[j * cols + i + 1] - f[j * cols + i]) * (u - i);
+    const b = f[(j + 1) * cols + i] + (f[(j + 1) * cols + i + 1] - f[(j + 1) * cols + i]) * (u - i);
+    return a + (b - a) * (v - j);
+  };
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const sx = Math.round(x + at(fx, x, y));
+      const sy = Math.round(y + at(fy, x, y));
+      if (sx >= 0 && sx < W && sy >= 0 && sy < H) to[y * W + x] = from[sy * W + sx];
+    }
+  }
+  g.putImageData(out, 0, 0);
+  return c;
+}
+
+// 縦書きの擬音: 太い筆の縁と白い中身。1 文字ずつ大きさと傾きを変え、勢いの線を添える
 function makeWord(text) {
   const chars = [...text];
   const c = document.createElement('canvas');
@@ -23,17 +58,21 @@ function makeWord(text) {
   g.lineJoin = 'round';
   chars.forEach((ch, i) => {
     g.save();
-    g.translate(CELL / 2, CELL * (i + 0.5));
-    g.rotate((i % 2 ? 1 : -1) * 0.11);
-    g.transform(1, 0, -0.16, 1, 0, 0);
+    g.translate(CELL / 2 + (i % 2 ? 5 : -5), CELL * (i + 0.5));
+    g.rotate((i % 2 ? 1 : -1) * 0.14);
+    g.transform(1, 0, -0.2, 1, 0, 0);
+    const grow = 1.08 - 0.07 * i; // 書き出しが大きく、だんだん小さく
+    g.scale(grow, grow);
     g.strokeStyle = INK;
-    g.lineWidth = 22;
+    g.lineWidth = 13;
     g.strokeText(ch, 0, 0);
+    g.lineWidth = 8;
+    g.strokeText(ch, 4, 5); // 縁の片側を太らせる
     g.fillStyle = '#fff';
     g.fillText(ch, 0, 0);
     g.restore();
   });
-  return c;
+  return roughen(c, 3, 16, 31 + chars.length);
 }
 
 // 線の図形 (画面の px)。3 種類を作っておき、入れ替えて動いて見せる
@@ -78,28 +117,69 @@ function makeLines(W, H) {
   return { W, H, speed, focus };
 }
 
-function circle(g, x, y, r) {
+// コマの中の線は、震える線を 2 回なぞる。震え方は 1 秒に 8 回描き変える (手描きのアニメのように)
+let jitter = mulberry32(1);
+
+function wobbly(g, points, amp = 2.4) {
+  const width = g.lineWidth;
+  for (let pass = 0; pass < 2; pass++) {
+    g.lineWidth = pass ? width * 0.4 : width;
+    g.beginPath();
+    points.forEach(([x, y], i) => {
+      const jx = x + (jitter() - 0.5) * 2 * amp;
+      const jy = y + (jitter() - 0.5) * 2 * amp;
+      if (i === 0) g.moveTo(jx, jy);
+      else g.lineTo(jx, jy);
+    });
+    g.stroke();
+  }
+  g.lineWidth = width;
+}
+
+function arcPoints(x, y, r, a0, a1) {
+  const n = Math.max(4, Math.ceil((Math.abs(a1 - a0) * r) / 22));
+  return Array.from({ length: n + 1 }, (_, i) => {
+    const a = a0 + ((a1 - a0) * i) / n;
+    return [x + Math.cos(a) * r, y + Math.sin(a) * r];
+  });
+}
+
+const ring = (g, x, y, r) => wobbly(g, arcPoints(x, y, r, -0.2, Math.PI * 2));
+
+function disc(g, x, y, r) {
   g.beginPath();
   g.arc(x, y, r, 0, Math.PI * 2);
+  g.fill();
 }
 
 function line(g, x0, y0, x1, y1) {
-  g.beginPath();
-  g.moveTo(x0, y0);
-  g.lineTo(x1, y1);
-  g.stroke();
+  const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 30));
+  wobbly(g, Array.from({ length: n + 1 }, (_, i) => [x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n]));
 }
 
+const captions = new Map();
 function caption(g, text, x, y, size) {
-  g.font = FONT.replace('112px', `${size}px`);
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.lineJoin = 'round';
-  g.strokeStyle = '#fff';
-  g.lineWidth = size * 0.22;
-  g.strokeText(text, x, y);
-  g.fillStyle = INK;
-  g.fillText(text, x, y);
+  let c = captions.get(text);
+  if (!c) {
+    c = document.createElement('canvas');
+    c.width = size * (text.length + 1);
+    c.height = size * 2;
+    const o = c.getContext('2d');
+    o.font = FONT.replace('112px', `${size}px`);
+    o.textAlign = 'center';
+    o.textBaseline = 'middle';
+    o.lineJoin = 'round';
+    o.translate(c.width / 2, c.height / 2);
+    o.rotate(-0.09);
+    o.transform(1, 0, -0.18, 1, 0, 0);
+    o.strokeStyle = INK;
+    o.lineWidth = size * 0.24;
+    o.strokeText(text, 0, 0);
+    o.fillStyle = '#fff';
+    o.fillText(text, 0, 0);
+    captions.set(text, roughen(c, size * 0.04, size * 0.12, 57));
+  }
+  g.drawImage(c, x - c.width / 2, y - c.height / 2);
 }
 
 // コマの中身 (幅 400 × 高さ 200 の座標)。t は 0〜1 の経過
@@ -109,8 +189,7 @@ const PANELS = {
     const x = 140;
     const y = 128;
     g.lineWidth = 7;
-    circle(g, x, y, 112);
-    g.stroke();
+    ring(g, x, y, 112);
     g.lineWidth = 4;
     const at = (v) => Math.PI * (0.8 + 1.4 * v);
     for (let i = 0; i <= 10; i++) {
@@ -118,14 +197,11 @@ const PANELS = {
       line(g, x + Math.cos(a) * 88, y + Math.sin(a) * 88, x + Math.cos(a) * 106, y + Math.sin(a) * 106);
     }
     g.lineWidth = 18;
-    g.beginPath();
-    g.arc(x, y, 80, at(0.8), at(1));
-    g.stroke();
+    wobbly(g, arcPoints(x, y, 80, at(0.8), at(1)));
     const a = at(Math.min(0.97, 0.35 + 0.9 * t) + Math.sin(t * 90) * 0.012);
     g.lineWidth = 9;
     line(g, x, y, x + Math.cos(a) * 98, y + Math.sin(a) * 98);
-    circle(g, x, y, 13);
-    g.fill();
+    disc(g, x, y, 13);
     caption(g, 'フオォン', 320, 62, 38);
   },
   // シフトノブ: ゲートの中を動く
@@ -136,11 +212,10 @@ const PANELS = {
     const u = Math.min(1, t * 3);
     const x = u < 0.5 ? 70 + 120 * u : 130;
     const y = u < 0.5 ? 100 : 100 - 108 * (u - 0.5);
-    circle(g, x, y, 28);
     g.fillStyle = '#fff';
-    g.fill();
+    disc(g, x, y, 28);
     g.lineWidth = 8;
-    g.stroke();
+    ring(g, x, y, 28);
     g.fillStyle = INK;
     caption(g, 'ガコン', 300, 100, 54);
   },
@@ -151,12 +226,10 @@ const PANELS = {
     g.fillRect(90, 140, 120, 36);
     g.save();
     g.translate(150, 108);
-    circle(g, 0, 0, 62);
-    g.fill();
+    disc(g, 0, 0, 62);
     g.rotate(t * 18);
     g.strokeStyle = '#fff';
-    circle(g, 0, 0, 34);
-    g.stroke();
+    ring(g, 0, 0, 34);
     for (let i = 0; i < 5; i++) {
       g.rotate((Math.PI * 2) / 5);
       line(g, 0, 0, 34, 0);
@@ -181,6 +254,7 @@ function drawPanel(ctx, panel, W, H) {
   const slide = Math.max(0, 1 - panel.age / 0.12);
   const x = W - w - W * 0.025 + slide * (w + W * 0.03);
   const y = H * 0.025;
+  jitter = mulberry32(1 + Math.floor(panel.age * 8));
   ctx.save();
   ctx.translate(x, y);
   ctx.beginPath();
@@ -199,7 +273,12 @@ function drawPanel(ctx, panel, W, H) {
   ctx.restore();
   ctx.strokeStyle = INK;
   ctx.lineWidth = Math.max(3, W * 0.007);
-  ctx.strokeRect(0, 0, w, h);
+  ctx.lineCap = 'round';
+  const edge = (x0, y0, x1, y1) => wobbly(ctx, Array.from({ length: 7 }, (_, i) => [x0 + ((x1 - x0) * i) / 6, y0 + ((y1 - y0) * i) / 6]), W * 0.0025);
+  edge(-4, 0, w + 5, 0);
+  edge(w, -5, w, h + 4);
+  edge(w + 4, h, -5, h);
+  edge(0, h + 5, 0, -4);
   ctx.restore();
 }
 
