@@ -10,6 +10,7 @@ import { Weather } from './weather.js';
 import { TimeOfDay } from './daylight.js';
 import { SkidMarks } from './skids.js';
 import { MangaFx } from './manga-fx.js';
+import { Gallery } from './gallery.js';
 import { createUI } from './ui.js';
 
 const params = new URLSearchParams(location.search);
@@ -36,6 +37,8 @@ const smoke = new SmokeSystem();
 renderer.smoke = smoke;
 const mangaFx = new MangaFx();
 renderer.fx = mangaFx;
+const gallery = new Gallery(track);
+renderer.gallery = gallery;
 // 実行時の設定: 保存する設定 (settings) に、いまの天候 (wet・rain) だけを重ねたもの。保存の対象にはしない
 const weather = new Weather();
 const timeOfDay = new TimeOfDay();
@@ -58,6 +61,7 @@ function applyCourse() {
   renderer.buildWorld(settings);
   smoke.reset();
   mangaFx.reset();
+  gallery.bind(track);
   if (window.__mzvc) Object.assign(window.__mzvc, { track, skids });
 }
 
@@ -115,6 +119,7 @@ const ui = createUI(settings, {
     Object.assign(settings, d);
     if (track.course.id !== settings.course) applyCourse();
     mangaFx.reset();
+    gallery.reset();
     quality.reset();
     renderer.lite = 0;
     renderer.noBlur = false;
@@ -208,7 +213,10 @@ function frame(now) {
   if (settings.playing) {
     vehicle.update(dt, live, (v) => skids.update(v, live)); // タイヤ痕は固定ステップごとに記録
     smoke.update(dt, vehicle, live);
-    if (track.course.theme === 'manga') mangaFx.update(dt, vehicle, live);
+    if (track.course.theme === 'manga') {
+      mangaFx.update(dt, vehicle, live);
+      gallery.update(dt, vehicle, live);
+    }
   }
 
   const tB = perf ? performance.now() : 0;
@@ -332,4 +340,4 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 }
 
 // テスト用に公開 (Playwright から状態を確認する)
-window.__mzvc = { mangaFx, timeOfDay, weather, live, settings, vehicle, track, renderer, smoke, skids, sanitize };
+window.__mzvc = { gallery, mangaFx, timeOfDay, weather, live, settings, vehicle, track, renderer, smoke, skids, sanitize };
