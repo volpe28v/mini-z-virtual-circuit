@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Track, wrapAngle } from '../js/track.js';
+import { Track, TOUGE, wrapAngle } from '../js/track.js';
 import { Vehicle } from '../js/vehicle.js';
 import { defaults, sanitize } from '../js/settings.js';
 import { SmokeSystem } from '../js/smoke.js';
@@ -27,19 +27,38 @@ function turns(t) {
   return out;
 }
 
-test('峠: 閉ループで 1 周 360°、全長 9〜13m、継ぎ目で飛ばない', () => {
+test('峠: 閉ループで 1 周 360°、全長 13〜17m、継ぎ目で位置と向きが飛ばない', () => {
   assert.ok(Math.abs(Math.abs(touge.totalTurn) * DEG - 360) < 1, `${touge.totalTurn * DEG}`);
-  assert.ok(touge.length > 9000 && touge.length < 13000, `${touge.length}`);
+  assert.ok(touge.length > 13000 && touge.length < 17000, `${touge.length}`);
   const a = touge.at(touge.length - 1);
   const b = touge.at(touge.length + 1);
   assert.ok(Math.hypot(a.x - b.x, a.y - b.y) < 3);
   assert.ok(Math.abs(wrapAngle(a.theta - b.theta)) < 0.05);
+  assert.ok(TOUGE.fitted.every((v) => v > 200), `閉じるための直線 ${TOUGE.fitted}`);
 });
 
-test('峠: 5 連続のヘアピンが 右・左・右・左・右 と続く', () => {
-  const hair = turns(touge).filter((v) => Math.abs(v) > 120);
-  assert.equal(hair.length, 5, `${turns(touge).map((v) => v.toFixed(0))}`);
-  assert.equal(hair.map((v) => (v > 0 ? 'R' : 'L')).join(''), 'RLRLR');
+test('峠: 区間が順に並び、周回の継ぎ目をまたがない', () => {
+  const names = ['start', 'sweeper', 'bridge', 'ess', 'tunnel', 'jump', 'approach', 'hairpin1', 'leg1', 'hairpin2', 'leg2', 'hairpin3', 'leg3', 'narrow', 'climb'];
+  assert.deepEqual(touge.zones.map((z) => z.name), names);
+  touge.zones.forEach((z, i) => {
+    assert.ok(z.s0 < z.s1, z.name);
+    if (i) assert.ok(z.s0 >= touge.zones[i - 1].s1 - 8, z.name);
+    assert.equal(touge.zoneAt((z.s0 + z.s1) / 2).name, z.name);
+  });
+  assert.equal(touge.tunnels.length, 1);
+  assert.equal(touge.bridges.length, 1);
+  assert.equal(touge.jumps.length, 1);
+});
+
+test('峠: 3 連ヘアピンは右左が交互で、半径が互いに違う', () => {
+  const radius = ['hairpin1', 'hairpin2', 'hairpin3'].map((n) => {
+    const z = touge.zones.find((q) => q.name === n);
+    const k = touge.kappaAt((z.s0 + z.s1) / 2);
+    return { r: 1 / Math.abs(k), side: Math.sign(k) };
+  });
+  assert.deepEqual(radius.map((h) => h.side), [-1, 1, -1]);
+  const rs = radius.map((h) => h.r).sort((a, b) => a - b);
+  assert.ok(rs[1] - rs[0] > 10 && rs[2] - rs[1] > 30, `${rs.map((v) => v.toFixed(0))}`);
 });
 
 test('峠: 道どうしは 360mm 以上離れ、最小半径は 180mm 以上', () => {
@@ -57,8 +76,30 @@ test('峠: 道どうしは 360mm 以上離れ、最小半径は 180mm 以上', (
   assert.ok(minR > 180, `minR=${minR}`);
 });
 
-test('峠: 側溝は 5 つのヘアピンの内側にあり、周回の継ぎ目をまたがない', () => {
-  assert.equal(touge.gutters.length, 5);
+test('峠: 狭い区間は道幅が 80% で、なめらかに変わる。ほかのコースはすべて 100%', () => {
+  const z = touge.zones.find((q) => q.name === 'narrow');
+  assert.equal(touge.widthAt((z.s0 + z.s1) / 2), 0.8);
+  assert.equal(touge.widthAt(0), 1);
+  for (let i = 0; i < touge.N; i++) assert.ok(Math.abs(touge.widthScale[(i + 1) % touge.N] - touge.widthScale[i]) < 0.01);
+  for (const id of ['ridge', 'garage', 'ddlabo']) assert.ok(new Track(id).widthScale.every((v) => v === 1), id);
+});
+
+test('峠: 狭い区間では、車の横位置が狭い道幅の内側に収まる', () => {
+  const z = touge.zones.find((q) => q.name === 'narrow');
+  const st = { ...defaults(), wander: 2 };
+  const v = new Vehicle(touge);
+  v.reset(0);
+  let max = 0;
+  while (v.progress < 6 * touge.length) {
+    v.update(1 / 60, st);
+    const s = v.progress % touge.length;
+    if (s > z.s0 + 100 && s < z.s1) max = Math.max(max, Math.abs(v.offset));
+  }
+  assert.ok(max <= 0.36 * 0.8 * st.trackWidth + 1, `${max.toFixed(1)}`);
+});
+
+test('峠: 側溝は 3 つのヘアピンの内側にある', () => {
+  assert.equal(touge.gutters.length, 3);
   for (const g of touge.gutters) {
     assert.ok(g.i0 < g.i1);
     assert.equal(Math.sign(touge.kappa[Math.round((g.i0 + g.i1) / 2)]), g.side);
@@ -111,19 +152,19 @@ function gutterRun(patch = {}, laps = 3) {
   }
   return { hit, any, maxOff, share: inZone / zone };
 }
-const inLaterLaps = (hit) => [...hit.keys()].filter((k) => k >= 5);
+const inLaterLaps = (hit) => [...hit.keys()].filter((k) => k >= touge.gutters.length);
 
-test('溝落とし: 5 区間すべてで、区間の入口ですぐ内側の前輪が溝に入り、ほとんどの間とどまる', () => {
+test('溝落とし: 3 区間すべてで、区間の入口ですぐ内側の前輪が溝に入り、ほとんどの間とどまる', () => {
   const { hit, share } = gutterRun();
-  assert.equal(inLaterLaps(hit).length, 10, `${[...hit.keys()]}`);
-  for (const k of inLaterLaps(hit)) assert.ok(hit.get(k) < 0.08, `区間 ${k % 5}: ${hit.get(k).toFixed(2)}`);
+  assert.equal(inLaterLaps(hit).length, 6, `${[...hit.keys()]}`);
+  for (const k of inLaterLaps(hit)) assert.ok(hit.get(k) < 0.08, `区間 ${k % 3}: ${hit.get(k).toFixed(2)}`);
   assert.ok(share > 0.87, `溝にいる割合 ${share.toFixed(2)}`);
 });
 
 test('溝落とし: ドリフト角が違っても溝に入る', () => {
   for (const maxDrift of [0, 20, 50]) {
     const { hit } = gutterRun({ maxDrift });
-    assert.equal(inLaterLaps(hit).length, 10, `maxDrift=${maxDrift}: ${[...hit.keys()]}`);
+    assert.equal(inLaterLaps(hit).length, 6, `maxDrift=${maxDrift}: ${[...hit.keys()]}`);
   }
 });
 
@@ -222,7 +263,7 @@ test('演出: OFF にすると出ていた物も消える', () => {
   assert.equal(fx.focus, 0);
 });
 
-test('演出: 実走行で、5 つのヘアピンの擬音が出て、擬音は車体の幅の外に出る', () => {
+test('演出: 実走行で、3 つのヘアピンの擬音が出て、擬音は車体の幅の外に出る', () => {
   const st = defaults();
   const v = new Vehicle(touge);
   v.reset(0);
@@ -237,7 +278,7 @@ test('演出: 実走行で、5 つのヘアピンの擬音が出て、擬音は�
       assert.ok(Math.hypot(w.x - v.position.x, w.y - v.position.y) > st.carWidth / 2);
     }
   }
-  assert.ok([...seen].filter((w) => w.kind === 'clunk').length === 5);
+  assert.ok([...seen].filter((w) => w.kind === 'clunk').length === 3);
   assert.ok([...seen].some((w) => w.kind === 'scream'));
 });
 

@@ -158,7 +158,7 @@ export function makeMangaTile(name) {
 export function buildManga(r, half) {
   const t = r.track;
   const per = Math.max(STEP, Math.round(CHUNK_MM / t.ds / STEP) * STEP);
-  const rail = half + RAIL_OFFSET;
+  const hw = (i) => half * t.widthScale[((i % t.N) + t.N) % t.N]; // その場所の道幅の半分
   const noise = (i, mm, seed) => {
     const period = Math.max(1, Math.round(t.length / mm));
     return inkNoise((((i % t.N) + t.N) % t.N) * (period / t.N), period, seed);
@@ -170,30 +170,35 @@ export function buildManga(r, half) {
     return out;
   };
   // 太さの揺れる線: 両側の輪郭を結んだ面
-  const brush = (p, idx, d, width, seed, shake) => {
-    const mid = (i) => d + SHAKE * shake * (noise(i, 48, seed) + 0.45 * noise(i, 17, seed + 1));
+  // at は、道の中心からの距離 (mm)。数か、サンプルごとの関数 (道幅が変わる区間のため)
+  const brush = (p, idx, at, width, seed, shake) => {
+    const d = typeof at === 'function' ? at : () => at;
+    const mid = (i) => d(i) + SHAKE * shake * (noise(i, 48, seed) + 0.45 * noise(i, 17, seed + 1));
     const w = (i) => (width * (1 + PRESSURE * noise(i, 40, seed + 2))) / 2;
     idx.forEach((i, k) => off(r, p, i, mid(i) + w(i), k === 0));
     for (let k = idx.length - 1; k >= 0; k--) off(r, p, idx[k], mid(idx[k]) - w(idx[k]), false);
     p.closePath();
   };
-  const thin = (p, idx, d, seed, shake) => idx.forEach((i, k) => off(r, p, i, d + SHAKE * shake * noise(i, 45, seed), k === 0));
+  const thin = (p, idx, at, seed, shake) => idx.forEach((i, k) => off(r, p, i, (typeof at === 'function' ? at(i) : at) + SHAKE * shake * noise(i, 45, seed), k === 0));
 
   const base = chunkSet(r, chunkRanges(0, t.N, per), ['shoulder', 'ink', 'sketch', 'pencil', 'railBody', 'posts', 'cliff'], 60, (p, a, b, k) => {
     const idx = steps(a, b);
     const rnd = mulberry32(9000 + k);
     for (const side of [-1, 1]) {
-      thin(p.shoulder, idx, side * (half + 11), 3 + side, 1);
-      brush(p.ink, idx, side * half, 3.4, 10 + side, 2);
+      const at = (d) => (i) => side * (hw(i) + d);
+      thin(p.shoulder, idx, at(11), 3 + side, 1);
+      brush(p.ink, idx, at(0), 3.4, 10 + side, 2);
       // 下描きの線: ペン線から少しずれて、ところどころ交わる
-      thin(p.sketch, idx, side * (half - 2.2), 20 + side, 3.6);
-      thin(p.sketch, idx, side * (half + 2), 25 + side, 3);
+      thin(p.sketch, idx, at(-2.2), 20 + side, 3.6);
+      thin(p.sketch, idx, at(2), 25 + side, 3);
       // ガードレール: 白い帯を、上下のペン線で挟む
-      thin(p.railBody, idx, side * rail, 30 + side, 1.5);
-      brush(p.ink, idx, side * (rail - 3.6), 2.2, 30 + side, 1.5);
-      brush(p.ink, idx, side * (rail + 3.6), 3, 40 + side, 1.7);
+      thin(p.railBody, idx, at(RAIL_OFFSET), 30 + side, 1.5);
+      brush(p.ink, idx, at(RAIL_OFFSET - 3.6), 2.2, 30 + side, 1.5);
+      brush(p.ink, idx, at(RAIL_OFFSET + 3.6), 3, 40 + side, 1.7);
     }
     for (let i = a; i < b; i++) {
+      const half = hw(i);
+      const rail = half + RAIL_OFFSET;
       // 中央の破線: 1 本ずつ、長さと傾きがばらつく
       if (i % 22 === 0) {
         const d = (rnd() - 0.5) * 3;

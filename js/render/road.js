@@ -18,18 +18,29 @@ export function buildRoadSets(r, st) {
   const ch = Math.max(8, Math.round(CHUNK_MM / t.ds));
   const hole = Math.max(1, half - 2.5); // 地面 (草・コンクリート) を塗らない範囲。路面より少し内側にして、境目に隙間を出さない
   const roadSet = chunkSet(r, chunkRanges(0, t.N, ch), ['road', 'left', 'right', 'hole'], 30, (p, a, b) => {
-    const idx = sampleIdx(r, a, b);
+    // 道幅が変わる区間 (狭い区間) は、点を間引かない
+    const ws = t.widthScale;
+    const sc = (i) => ws[i % t.N];
+    let idx = sampleIdx(r, a, b);
+    for (let i = a; i <= b; i++) {
+      if (sc(i) !== 1) {
+        idx = [];
+        for (let k = a; k < b; k += 3) idx.push(k);
+        idx.push(b);
+        break;
+      }
+    }
     idx.forEach((i, k) => {
-      off(r, p.road, i, half, k === 0);
-      off(r, p.left, i, half, k === 0);
+      off(r, p.road, i, half * sc(i), k === 0);
+      off(r, p.left, i, half * sc(i), k === 0);
     });
     for (let k = idx.length - 1; k >= 0; k--) {
-      off(r, p.road, idx[k], -half, false);
-      off(r, p.right, idx[k], -half, k === idx.length - 1);
+      off(r, p.road, idx[k], -half * sc(idx[k]), false);
+      off(r, p.right, idx[k], -half * sc(idx[k]), k === idx.length - 1);
     }
     p.road.closePath();
-    idx.forEach((i, k) => off(r, p.hole, i, hole, k === 0));
-    for (let k = idx.length - 1; k >= 0; k--) off(r, p.hole, idx[k], -hole, false);
+    idx.forEach((i, k) => off(r, p.hole, i, hole * sc(i), k === 0));
+    for (let k = idx.length - 1; k >= 0; k--) off(r, p.hole, idx[k], -hole * sc(idx[k]), false);
     p.hole.closePath();
   });
 

@@ -216,14 +216,15 @@ export class Vehicle {
     // 横オフセット: ドリフト中にコーナーの外側へ膨らむ
     // ライン取りのふらつき: 道幅の中で左右にゆるやかに動く。コーナーの中では控えめ (ドリフトの外への膨らみが主役)
     const wander = Math.min(2, Math.max(0, st.wander ?? 0));
-    const wTarget = wander * 0.3 * st.trackWidth * wanderAt(this.progress) * (1 - 0.6 * g0);
+    const width = this.track.widthAt(this.progress); // 狭い区間では 1 より小さい
+    const wTarget = width * wander * 0.3 * st.trackWidth * wanderAt(this.progress) * (1 - 0.6 * g0);
     let oTarget =
       -Math.sign(this._hold) * Math.min(1, Math.abs(this._hold) / Math.max(1e-6, maxD * 0.8)) * 0.14 * this.slideGain * st.trackWidth * Math.min(1, strength) +
       // フェイント中は、車体を振った側 (コーナーの外側) へ少し寄る
       -(this._feintDir || 0) * this._feintW * 0.06 * st.trackWidth * Math.min(1, feint) +
       this.offsetBias +
       wTarget;
-    const oLim = 0.36 * (1 + Math.max(0, this.slideGain - 1) * 0.5) * st.trackWidth; // 車体が道幅から大きくはみ出さないよう、目標を丸める
+    const oLim = 0.36 * (1 + Math.max(0, this.slideGain - 1) * 0.5) * st.trackWidth * width; // 車体が道幅から大きくはみ出さないよう、目標を丸める
     oTarget = Math.min(oLim, Math.max(-oLim, oTarget));
     // 溝落とし: ヘアピンでは、通常のラインの代わりに、内側の前輪が側溝に来る横位置を目指す
     const gutter = this._gutterZone(st);

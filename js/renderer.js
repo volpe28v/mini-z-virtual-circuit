@@ -12,6 +12,7 @@ import { buildGarage, drawGarageFloor, drawPillars } from './render/garage.js';
 import { drawJumpMarks, drawFinishLine } from './render/markings.js';
 import { drawLighting, drawRain } from './render/lighting.js';
 import { buildManga, drawMangaFinish, drawMangaFloor } from './render/manga.js';
+import { buildMangaScenery, drawMangaUnder, drawMangaOver } from './render/manga-scenery.js';
 import { drawMangaFx } from './render/manga-fx.js';
 import { drawSparks, drawSmoke } from './render/particles.js';
 import { drawOverviewCar, drawDebugCar } from './render/debug.js';
@@ -101,8 +102,10 @@ export class Renderer {
     const garage = this.theme === 'garage' ? buildGarage(this, half, W) : null;
     const pad = this.theme === 'pad' ? buildPad(this) : null;
     const manga = this.theme === 'manga' ? buildManga(this, half) : null;
-    const tunnels = buildTunnels(this, half);
-    const bridges = buildBridges(this, half);
+    if (manga) manga.scenery = buildMangaScenery(this, half);
+    // 漫画風のコースは、トンネルと橋を実写風の部品でなく漫画の絵 (render/manga-scenery.js) で描く
+    const tunnels = this.theme === 'manga' ? [] : buildTunnels(this, half);
+    const bridges = this.theme === 'manga' ? [] : buildBridges(this, half);
     const beaches = buildBeaches(this, half);
     this.world = { tunnels, bridges, beaches, W, roadSet, kerbSet, puddles, lamps, garage, pad, manga };
     buildMarks(this, st);
@@ -222,6 +225,7 @@ export class Renderer {
           full(f);
         },
       },
+      { name: '景色', when: (f) => f.w.manga, run: (f) => drawMangaUnder(this, f.ctx, f.w.manga.scenery, f) },
       {
         name: '路面',
         run: (f) => {
@@ -321,6 +325,7 @@ export class Renderer {
           ctx.stroke(rv.right);
         },
       },
+      { name: '漫画の上物', when: (f) => f.w.manga, run: (f) => drawMangaOver(this, f.ctx, f.w.manga.scenery, f) },
       { name: 'トンネル', off: 'tunnel', when: (f) => f.w.tunnels.length, run: ({ ctx, P }) => drawTunnels(this, ctx, P) },
       { name: '橋', off: 'bridge', when: (f) => f.w.bridges.length, run: ({ ctx }) => drawBridges(this, ctx) },
       {
