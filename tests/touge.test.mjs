@@ -291,3 +291,56 @@ test('手描きの線の震え: なめらかで、周期で元に戻る (周回�
   }
   assert.ok(Math.abs(inkNoise(19.999, 20, 3) - inkNoise(0, 20, 3)) < 0.01);
 });
+
+// 区間の演出: 区間と状態を手で作る
+const zoned = (name, patch = {}) => car({ progress: 100, air: 0, landings: 0, track: { length: 1000, zoneAt: () => ({ name }) }, ...patch });
+const step = (fx, veh) => fx.update(1 / 60, veh, defaults());
+
+test('演出: 橋に入った擬音は周ごとに 1 回。境目を行き来しても増えない', () => {
+  const fx = new MangaFx();
+  for (let i = 0; i < 10; i++) step(fx, zoned(i % 2 ? 'bridge' : 'sweeper'));
+  assert.deepEqual(kinds(fx), ['wind']);
+  step(fx, zoned('bridge', { progress: 1100 }));
+  assert.deepEqual(kinds(fx), ['wind', 'wind']);
+});
+
+test('演出: S 字の振り返しは 10° を超えて反転したときだけ、1 回の通過で 2 回まで', () => {
+  const fx = new MangaFx();
+  for (let i = 0; i < 20; i++) step(fx, zoned('ess', { driftAngle: ((i % 2 ? 4 : -4) / DEG) }));
+  assert.equal(fx.words.length, 0);
+  for (let i = 0; i < 20; i++) step(fx, zoned('ess', { driftAngle: ((i % 2 ? 15 : -15) / DEG) }));
+  assert.deepEqual(kinds(fx), ['flick', 'flick']);
+  assert.equal(fx.panel.type, 'steer');
+});
+
+test('演出: 踏み切りで 1 回、着地で 1 回。着地は集中線とサスペンションのコマ', () => {
+  const fx = new MangaFx();
+  step(fx, zoned('jump'));
+  for (let i = 0; i < 10; i++) step(fx, zoned('jump', { air: 0.5 }));
+  assert.deepEqual(kinds(fx), ['fly']);
+  step(fx, zoned('jump', { landings: 1 }));
+  step(fx, zoned('jump', { landings: 1 }));
+  assert.deepEqual(kinds(fx), ['fly', 'land']);
+  assert.ok(fx.focus > 0);
+  assert.equal(fx.panel.type, 'suspension');
+});
+
+test('演出: 実走行の 1 周で、区間の擬音がすべて出る。ジャンプ 0 なら踏み切りと着地は出ない', () => {
+  const lapKinds = (patch) => {
+    const st = { ...defaults(), ...patch };
+    const v = new Vehicle(touge);
+    v.reset(0);
+    const fx = new MangaFx();
+    const seen = new Set();
+    while (v.progress < touge.length) {
+      v.update(1 / 60, st);
+      fx.update(1 / 60, v, st);
+      for (const w of fx.words) seen.add(w.kind);
+    }
+    return seen;
+  };
+  const all = lapKinds({});
+  for (const k of ['scream', 'clunk', 'wind', 'echo', 'narrow', 'flick', 'fly', 'land']) assert.ok(all.has(k), `${k}: ${[...all]}`);
+  const flat = lapKinds({ jump: 0 });
+  assert.ok(!flat.has('fly') && !flat.has('land') && flat.has('wind'));
+});

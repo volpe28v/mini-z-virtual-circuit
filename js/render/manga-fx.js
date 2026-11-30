@@ -6,7 +6,7 @@ import { FOCUS_TIME, PANEL_TIME } from '../manga-fx.js';
 
 const INK = '#141416';
 const FONT = '900 112px "Hiragino Kaku Gothic StdN", "Hiragino Sans", "Noto Sans JP", sans-serif';
-const TEXT = { scream: 'ギャアア', clunk: 'ガコッ' };
+const TEXT = { scream: 'ギャアア', clunk: 'ガコッ', wind: 'ビュウウ', echo: 'ゴォォォ', narrow: 'ヒュッ', flick: 'キュッ', fly: 'フワッ', land: 'ドンッ' };
 const CHAR_MM = 20; // 擬音の 1 文字の大きさ
 const CELL = 140; // 1 文字ぶんの offscreen の大きさ (px)
 
@@ -244,6 +244,47 @@ const PANELS = {
     }
     caption(g, 'ガリッ', 318, 52, 46);
   },
+  // ハンドル: 素早く逆へ切る
+  steer(g, t) {
+    g.save();
+    g.translate(140, 112);
+    g.rotate(1.1 - 2.2 * Math.min(1, t * 2.5));
+    g.lineWidth = 18;
+    ring(g, 0, 0, 80);
+    g.lineWidth = 12;
+    line(g, -76, 8, 76, 8);
+    line(g, 0, 8, 0, 76);
+    disc(g, 0, 6, 20);
+    g.restore();
+    g.lineWidth = 6;
+    wobbly(g, arcPoints(140, 112, 106, -2.4, -0.9));
+    caption(g, 'クッ', 316, 100, 62);
+  },
+  // ペダル: ブレーキとアクセルを踏み替える (つま先とかかと)
+  pedal(g, t) {
+    const press = Math.floor(t * 6) % 2;
+    for (const [x, w, down] of [[60, 50, 0], [140, 66, 1 - press], [236, 40, press]]) {
+      const y = 62 + down * 22;
+      g.lineWidth = 8;
+      wobbly(g, [[x - w / 2, y], [x + w / 2, y], [x + w / 2, y + 86], [x - w / 2, y + 86], [x - w / 2, y]]);
+      g.lineWidth = 5;
+      for (let k = 20; k < 80; k += 18) line(g, x - w / 2 + 8, y + k, x + w / 2 - 8, y + k);
+    }
+    caption(g, 'ダダッ', 328, 100, 46);
+  },
+  // サスペンション: ばねが縮んで受け止める
+  suspension(g, t) {
+    const squash = 1 - 0.45 * Math.sin(Math.PI * Math.min(1, t * 2));
+    const top = 172 - 140 * squash;
+    g.lineWidth = 10;
+    line(g, 60, top, 220, top);
+    line(g, 40, 176, 240, 176);
+    const turns = 6;
+    wobbly(g, Array.from({ length: turns * 2 + 1 }, (_, i) => [i % 2 ? 190 : 90, top + ((172 - top) * i) / (turns * 2)]));
+    g.lineWidth = 5;
+    for (const x of [20, 40, 250, 270]) line(g, x, 172, x + (x < 140 ? -14 : 14), 140);
+    caption(g, 'ガツン', 330, 80, 46);
+  },
 };
 
 // コマは画面の上部の右側 (実物の車体に隠れず、左上の操作ボタンに重ならない)
@@ -286,7 +327,7 @@ function drawPanel(ctx, panel, W, H) {
 export function drawMangaFx(r, ctx, cam, fx) {
   const W = r.canvas.width;
   const H = r.canvas.height;
-  const words = (r._words ||= { scream: makeWord(TEXT.scream), clunk: makeWord(TEXT.clunk) });
+  const words = (r._words ||= Object.fromEntries(Object.entries(TEXT).map(([k, v]) => [k, makeWord(v)])));
   if (!r._lines || r._lines.W !== W || r._lines.H !== H) r._lines = makeLines(W, H);
   const v = Math.floor(fx.time * 12) % 3;
 
