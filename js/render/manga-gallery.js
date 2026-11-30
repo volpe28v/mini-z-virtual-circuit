@@ -1,7 +1,7 @@
 // 峠のギャラリーを描く: 真上から見た観客・横断幕・フラッシュ (路面の座標) と、縦書きの吹き出し (画面の座標)。状態は js/gallery.js。
 import { worldToScreen } from '../camera.js';
 import { mulberry32 } from '../rng.js';
-import { FLASH_LIFE, placeBubble } from '../gallery.js';
+import { FLASH_LIFE, pinBubble } from '../gallery.js';
 
 const INK = '#141416';
 const PAPER = '#fbfaf6';
@@ -225,7 +225,6 @@ export function drawGalleryBubbles(r, ctx, cam, st, gallery) {
     r._bubbleSize = size;
   }
   const car = { x: cam.ax * r.pr, half: (st.carWidth / 2 + 4) * cam.k * r.pr };
-  let prev = null;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   for (const b of gallery.bubbles) {
     const key = `${b.shout}:${b.text}`;
@@ -235,15 +234,9 @@ export function drawGalleryBubbles(r, ctx, cam, st, gallery) {
       r._bubbles.set(key, img);
     }
     const spot = gallery.spots[b.spot];
-    const side = spot.side || 1;
-    const at = along(r, spot.s, side, 20, st.trackWidth);
-    const q = worldToScreen(cam, at.x, at.y);
-    const pos = placeBubble({ x: q.x * r.pr, y: q.y * r.pr }, { w: img.width, h: img.height }, { w: W, h: H }, car);
-    // 同じ側で重なるときは下へずらす
-    if (prev && Math.abs(prev.x - pos.x) < img.width && Math.abs(prev.y - pos.y) < img.height) {
-      pos.y = prev.y + prev.h + 6 + img.height <= H ? prev.y + prev.h + 6 : Math.max(H * 0.24, prev.y - img.height - 6);
-    }
-    prev = { x: pos.x, y: pos.y, h: img.height };
+    const at = along(r, spot.s, spot.side || 1, 20, st.trackWidth);
+    const q = worldToScreen(cam, at.x, at.y); // 出た瞬間の観客の位置 (左右と高さを決めるのに使う)
+    const pos = pinBubble(b, gallery.bubbles, { x: q.x * r.pr, y: q.y * r.pr }, { w: img.width, h: img.height }, { w: W, h: H }, car);
     const pop = 1 + 0.25 * Math.max(0, 1 - b.age / 0.12);
     ctx.globalAlpha = Math.min(1, (b.life - b.age) / 0.25);
     ctx.drawImage(img, pos.x - (img.width * (pop - 1)) / 2, pos.y - (img.height * (pop - 1)) / 2, img.width * pop, img.height * pop);

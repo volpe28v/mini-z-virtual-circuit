@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Gallery, placeBubble, MAX_BUBBLES } from '../js/gallery.js';
+import { Gallery, placeBubble, pinBubble, MAX_BUBBLES } from '../js/gallery.js';
 import { Track } from '../js/track.js';
 import { Vehicle } from '../js/vehicle.js';
 import { defaults } from '../js/settings.js';
@@ -94,4 +94,18 @@ test('吹き出しの位置: 車体が覆う中央を避けて、画面の中の
       assert.ok(p.x + size.w <= c.x - c.half + 1e-9 || p.x >= c.x + c.half - 1e-9, `車体に重なる ${x} → ${p.x}`);
     }
   }
+});
+
+test('吹き出しの位置: 出た瞬間に固定し、観客が反対側へ移っても動かない。重ならず、画面が変われば決め直す', () => {
+  const view = { w: 768, h: 1024 };
+  const c = { x: 384, half: 192 };
+  const size = { w: 110, h: 220 };
+  const a = {};
+  const first = { ...pinBubble(a, [a], { x: 100, y: 500 }, size, view, c) };
+  for (const x of [200, 380, 390, 700]) assert.deepEqual(pinBubble(a, [a], { x, y: 900 }, size, view, c), first);
+  const b = {};
+  const second = pinBubble(b, [a, b], { x: 100, y: 500 }, size, view, c);
+  assert.ok(second.y >= first.y + first.h || second.y + size.h <= first.y, `${first.y} ${second.y}`);
+  const turned = pinBubble(a, [a], { x: 700, y: 500 }, size, { w: 1024, h: 768 }, { x: 512, half: 192 });
+  assert.ok(turned.x > 512);
 });

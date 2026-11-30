@@ -184,3 +184,18 @@ export function placeBubble(p, size, view, car) {
   const y = Math.min(view.h * 0.96 - size.h, Math.max(view.h * 0.24, p.y - size.h / 2));
   return { x, y };
 }
+
+// 吹き出しの位置は、出た瞬間に決めて、消えるまで動かさない (観客を追うと、車の向きが変わるたびに左右へ飛び移って見える)。
+// 画面の大きさが変わったときだけ決め直す。others: 同時に出ている吹き出し (重なるときは下か上へずらす)
+export function pinBubble(bubble, others, p, size, view, car) {
+  const pin = bubble.pin;
+  if (pin && pin.viewW === view.w && pin.viewH === view.h) return pin;
+  const pos = placeBubble(p, size, view, car);
+  for (const other of others) {
+    const q = other !== bubble && other.pin;
+    if (!q || Math.abs(q.x - pos.x) >= size.w || pos.y >= q.y + q.h || pos.y + size.h <= q.y) continue;
+    pos.y = q.y + q.h + 6 + size.h <= view.h ? q.y + q.h + 6 : Math.max(view.h * 0.24, q.y - size.h - 6);
+  }
+  bubble.pin = { x: pos.x, y: pos.y, h: size.h, viewW: view.w, viewH: view.h };
+  return bubble.pin;
+}
