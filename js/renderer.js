@@ -13,6 +13,7 @@ import { drawJumpMarks, drawFinishLine } from './render/markings.js';
 import { drawLighting, drawRain } from './render/lighting.js';
 import { buildManga, drawMangaFinish, drawMangaFloor } from './render/manga.js';
 import { buildMangaScenery, drawMangaUnder, drawMangaOver } from './render/manga-scenery.js';
+import { drawGalleryBubbles, drawGalleryPeople } from './render/manga-gallery.js';
 import { drawMangaFx } from './render/manga-fx.js';
 import { drawSparks, drawSmoke } from './render/particles.js';
 import { drawOverviewCar, drawDebugCar } from './render/debug.js';
@@ -49,6 +50,7 @@ export class Renderer {
     this.smoke = null; // SmokeSystem (main.js が設定)
     this.skids = null; // SkidMarks (main.js が設定)
     this.fx = null; // MangaFx (main.js が設定。漫画風のコースだけで描く)
+    this.gallery = null; // Gallery (同上)
     this._skidPath = null;
     this._skidVersion = -1;
     this.smokeSprite = makeSmokeSprite();
@@ -131,6 +133,7 @@ export class Renderer {
     }
     if (this.perf) this.perf['ブラー複写'] = (this.perf['ブラー複写'] || 0) + performance.now() - tb;
     if (this.theme === 'manga' && this.fx && !overview && !(off && off.has('fx'))) drawMangaFx(this, this.ctx, cam, this.fx);
+    if (this.theme === 'manga' && this.gallery && !overview && !(off && off.has('fx'))) drawGalleryBubbles(this, this.ctx, cam, st, this.gallery);
     if (st.showCar && !overview) drawDebugCar(this, this.ctx, cam, st, vehicle);
     if (overview) drawOverviewCar(this, this.ctx, cam, vehicle);
   }
@@ -326,6 +329,7 @@ export class Renderer {
         },
       },
       { name: '漫画の上物', when: (f) => f.w.manga, run: (f) => drawMangaOver(this, f.ctx, f.w.manga.scenery, f) },
+      { name: 'ギャラリー', when: (f) => f.w.manga && this.gallery, run: (f) => drawGalleryPeople(this, f.ctx, this.gallery, { ...f, overview: this._overview }) },
       { name: 'トンネル', off: 'tunnel', when: (f) => f.w.tunnels.length, run: ({ ctx, P }) => drawTunnels(this, ctx, P) },
       { name: '橋', off: 'bridge', when: (f) => f.w.bridges.length, run: ({ ctx }) => drawBridges(this, ctx) },
       {
